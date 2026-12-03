@@ -610,3 +610,21 @@ void amiga_init(const uint8_t *img, size_t img_len, const uint8_t *disk, size_t 
     ciaa.ta = ciaa.tb = ciaa.la = ciaa.lb = 0xffff; ciab.ta = ciab.tb = ciab.la = ciab.lb = 0xffff;
     PC = 0x2236; SF = 1; IPL = 7; A[5] = 0x1000; A[7] = 0x1000; USP = 0x7f000; SSP = 0;
 }
+
+/* Run-ahead: run one extra frame from the current state with the same input, keep its picture (and the
+   speculative motion-capture history), then put the machine back exactly as it was. The picture shown is
+   therefore one frame ahead of the real game: input shows up on screen a frame sooner. */
+
+void amiga_run_ahead(void) {
+    uint8_t *snap; size_t n = amiga_state_save(&snap);
+    static int kbq[4096]; int kb_n = AM.kb_n, kb_i = AM.kb_i; memcpy(kbq, AM.kbq, sizeof kbq);
+    void (*aud)(const int16_t *, int) = AM.on_audio; void (*inp)(int) = AM.on_input;
+    int16_t audio[2 * 2048]; memcpy(audio, AM.audio, sizeof audio);
+    AM.on_audio = NULL; AM.on_input = NULL;
+    if (AM.smooth_capture) smooth_spec_begin();
+    AM.max_frames = AM.frame + 1; cpu_run();
+    smooth_use(0);
+    amiga_state_load(snap, n); free(snap);
+    AM.on_audio = aud; AM.on_input = inp; AM.kb_n = kb_n; AM.kb_i = kb_i; memcpy(AM.kbq, kbq, sizeof kbq);
+    memcpy(AM.audio, audio, sizeof audio);
+}

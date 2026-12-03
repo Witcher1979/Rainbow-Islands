@@ -58,3 +58,5 @@ const uint8_t *SDL_GetKeyboardState(int *);
 int SDL_UpdateTexture(SDL_Texture *, const SDL_Rect *, const void *, int);
 int SDL_RenderClear(SDL_Renderer *); int SDL_RenderCopy(SDL_Renderer *, SDL_Texture *, const SDL_Rect *, const SDL_Rect *);
 void SDL_RenderPresent(SDL_Renderer *); void SDL_Quit(void);
+void *SDL_GL_GetProcAddress(const char *); int SDL_GL_BindTexture(SDL_Texture *, float *, float *); int SDL_GL_UnbindTexture(SDL_Texture *);
+int SDL_RenderFlush(SDL_Renderer *); void SDL_DestroyRenderer(SDL_Renderer *); int SDL_RenderReadPixels(SDL_Renderer *, const SDL_Rect *, uint32_t, void *, int);

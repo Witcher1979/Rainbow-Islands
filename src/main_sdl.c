@@ -24,6 +24,7 @@
 #include "platform.h"
 #include "install.h"
 #include "smooth.h"
+#include "gpu.h"
 #include <time.h>
 #include <string.h>
 
@@ -230,7 +231,7 @@ static SDL_Rect game_rect(SDL_Renderer *ren, int aspect) {
 #define MH 270
 static uint8_t mbuf[MW * MH * 3];
 
-enum { M_DISPLAY, M_RES, M_ASPECT, M_FILTER, M_FPS, M_MOTION, M_WIDE, M_JUMP, M_SOUND, M_LIVES, M_START, M_QUIT, M_COUNT };
+enum { M_DISPLAY, M_RES, M_ASPECT, M_FILTER, M_SHADER, M_FPS, M_MOTION, M_RUNAHEAD, M_WIDE, M_JUMP, M_SOUND, M_LIVES, M_START, M_QUIT, M_COUNT };
 
 static void menu_value(const Settings *s, int item, char *out, size_t n) {
     switch (item) {
@@ -247,6 +248,9 @@ static void menu_value(const Settings *s, int item, char *out, size_t n) {
         else snprintf(out, n, "MATCH MONITOR");
         break;
     case M_MOTION: snprintf(out, n, "%s", s->motion == 2 ? "INTERPOLATE" : s->motion == 1 ? "FRAME BLEND" : "OFF"); break;
+    case M_SHADER: { static const char *G[4] = {"OFF", "SHARP BILINEAR", "CRT", "CRT CURVED"};
+                     snprintf(out, n, "%s", G[s->shader >= 0 && s->shader < 4 ? s->shader : 0]); break; }
+    case M_RUNAHEAD: snprintf(out, n, "%s", s->runahead ? "ON (1 FRAME LESS LAG)" : "OFF"); break;
     case M_WIDE: { static const char *W[4] = {"OFF", "DECORATIVE BORDER", "EXTENDED SCENERY", "BLURRED MIRROR"};
                    snprintf(out, n, "%s", W[s->widescreen >= 0 && s->widescreen < 4 ? s->widescreen : 0]); break; }
     case M_JUMP: snprintf(out, n, "%s", s->jump_button ? "JUMP BUTTON (B / X)" : "UP = JUMP (AMIGA)"); break;
@@ -255,12 +259,14 @@ static void menu_value(const Settings *s, int item, char *out, size_t n) {
     default: out[0] = 0;
     }
 }
-static const char *LABELS[M_COUNT] = {"DISPLAY", "RESOLUTION", "PICTURE", "FILTER", "FRAME RATE", "SMOOTH MOTION", "WIDESCREEN PLAYFIELD",
+static const char *LABELS[M_COUNT] = {"DISPLAY", "RESOLUTION", "PICTURE", "FILTER", "GPU SHADER", "FRAME RATE", "SMOOTH MOTION", "RUN-AHEAD", "WIDESCREEN PLAYFIELD",
                                       "JUMP", "SOUND", "INFINITE LIVES", "START GAME", "QUIT"};
 static const char *HELP[M_COUNT] = {
     "WINDOWED OR FULLSCREEN", "SCREEN OR WINDOW SIZE", "HOW THE 4:3 PICTURE FILLS THE SCREEN",
-    "SCALE4X / EAGLE ROUND EDGES AT 4X; CRT ADDS SCANLINES; SHARP = SQUARE PIXELS", "GAME RUNS AT 50 HZ. MATCH MONITOR IS SMOOTHEST; 50 IN FULLSCREEN USES A 50 HZ MODE",
-    "INTERPOLATE DRAWS IN-BETWEEN POSITIONS (4X DETAIL); BLEND CROSS-FADES", "FILLS THE SIDES OF A WIDE SCREEN (THE LEVEL ITSELF IS 320 PIXELS WIDE)",
+    "SCALE4X / EAGLE ROUND EDGES AT 4X; CRT ADDS SCANLINES; SHARP = SQUARE PIXELS",
+    "DRAWN ON THE GRAPHICS CARD: CLEAN SCALING OR A CRT MONITOR LOOK (OPENGL)", "GAME RUNS AT 50 HZ. MATCH MONITOR IS SMOOTHEST; 50 IN FULLSCREEN USES A 50 HZ MODE",
+    "INTERPOLATE DRAWS IN-BETWEEN POSITIONS (4X DETAIL); BLEND CROSS-FADES",
+    "SHOWS THE GAME ONE FRAME AHEAD SO CONTROLS RESPOND SOONER", "FILLS THE SIDES OF A WIDE SCREEN (THE LEVEL ITSELF IS 320 PIXELS WIDE)",
     "UP JUMPS AS ON THE AMIGA, OR USE A JUMP BUTTON", "", "", "PRESS ENTER OR A TO PLAY", ""};
 
 static void menu_draw(const Settings *s, int sel) {
@@ -279,9 +285,9 @@ static void menu_draw(const Settings *s, int sel) {
     font_draw(mbuf, MW, MH, (MW - font_width(t2, 1)) / 2, 64, t2, 170, 190, 230, 1);
     int y0 = 80;
     for (int i = 0; i < M_COUNT; i++) {
-        int y = y0 + i * 13 + (i >= M_START ? 6 : 0);
+        int y = y0 + i * 11 + (i >= M_START ? 4 : 0);
         int disabled = 0;
-        if (i == sel) for (int yy = y - 3; yy < y + 10 && yy < MH; yy++) for (int x = 40; x < MW - 40; x++) {
+        if (i == sel) for (int yy = y - 2; yy < y + 9 && yy < MH; yy++) for (int x = 40; x < MW - 40; x++) {
             uint8_t *o = mbuf + (yy * MW + x) * 3; o[0] = 40; o[1] = 70; o[2] = 140;
         }
         uint8_t c = disabled ? 110 : 235;
@@ -307,6 +313,8 @@ static void menu_change(Settings *s, int item, int dir) {
     case M_FILTER: s->smooth = (s->smooth + 5 + dir) % 5; break;
     case M_FPS: s->fps = (s->fps + FPS_COUNT + dir) % FPS_COUNT; break;
     case M_MOTION: s->motion = (s->motion + 3 + dir) % 3; break;
+    case M_SHADER: s->shader = (s->shader + 4 + dir) % 4; break;
+    case M_RUNAHEAD: s->runahead = !s->runahead; break;
     case M_WIDE: s->widescreen = (s->widescreen + 4 + dir) % 4; break;
     case M_JUMP: s->jump_button = !s->jump_button; break;
     case M_SOUND: s->sound = !s->sound; break;
@@ -720,6 +728,19 @@ int main(int argc, char **argv) {
 
         /* ---- apply settings ---- */
         apply_window(win, &S);
+        static int gpu_ok = 0; static char gpu_err[512];
+        if (S.shader) {                                   /* shaders need SDL's OpenGL renderer */
+            SDL_RendererInfo ri; SDL_GetRendererInfo(ren, &ri);
+            if (strcmp(ri.name, "opengl")) {
+                SDL_DestroyRenderer(ren);
+                SDL_SetHint("SDL_RENDER_DRIVER", "opengl");
+                ren = SDL_CreateRenderer(win, -1, SDL_RENDERER_ACCELERATED);
+                if (!ren) { SDL_SetHint("SDL_RENDER_DRIVER", ""); ren = SDL_CreateRenderer(win, -1, SDL_RENDERER_ACCELERATED); }
+                if (!ren) ren = SDL_CreateRenderer(win, -1, 0);
+                if (!ren) { fprintf(stderr, "SDL_CreateRenderer: %s\n", SDL_GetError()); return 1; }
+            }
+            gpu_ok = gpu_init(ren, gpu_err, sizeof gpu_err);
+        }
         SDL_SetHint("SDL_RENDER_SCALE_QUALITY", S.smooth ? "1" : "0");
         int interp = S.motion == 2 || S.smooth >= 2;      /* the 4x renderer: interpolation, upscaling, scanlines */
         int moving = S.motion == 2;
@@ -774,6 +795,7 @@ int main(int argc, char **argv) {
                 fprintf(diag_log, "SDL %d.%d.%d  video %s  audio %s  renderer %s  output %dx%d  monitor %d Hz  target %d Hz  vsync %d  fullscreen %d  sound %s\n",
                         v.major, v.minor, v.patch, SDL_GetCurrentVideoDriver() ? SDL_GetCurrentVideoDriver() : "?",
                         SDL_GetCurrentAudioDriver() ? SDL_GetCurrentAudioDriver() : "none", rn, ww, wh, mon_hz, hz, vsync, S.fullscreen, adev ? "on" : "off");
+                if (S.shader) fprintf(diag_log, "GPU shader: %s\n", gpu_ok ? "on" : gpu_err);
                 fflush(diag_log);
             }
         }
@@ -856,6 +878,9 @@ int main(int argc, char **argv) {
                     emu_sum += e1; if (e1 > emu_max) emu_max = e1;
                     acc -= game_ticks; ran++;
                 }
+                if (ran && S.runahead) {                              /* picture one frame ahead */
+                    uint64_t e0 = SDL_GetPerformanceCounter(); amiga_run_ahead(); emu_sum += SDL_GetPerformanceCounter() - e0;
+                }
                 t = (double)acc / game_ticks;
                 frames_run += ran;
                 if (max_frames && AM.frame >= max_frames) { playing = 0; running = 0; }
@@ -873,7 +898,9 @@ int main(int argc, char **argv) {
             }
             int show_w = 320, show_h = 256;
             if (interp) {                                          /* in-between picture at 4x detail */
-                smooth_render_hires(paused || !moving ? -1.0 : (double)AM.frame + t, HS, rgb, rgb_hi);
+                if (S.runahead) smooth_use(1);
+                smooth_render_hires(paused || !moving ? -1.0 : (double)AM.frame + (S.runahead ? 1 : 0) + t, HS, rgb, rgb_hi);
+                smooth_use(0);
                 if (diag_on) {
                     for (int y = 2 * HS; y < (2 + 8 * 9 + 4) * HS; y++) for (int x = 2 * HS; x < 318 * HS; x++) { uint8_t *o = rgb_hi + ((size_t)y * 320 * HS + x) * 3; o[0] /= 4; o[1] /= 4; o[2] /= 4; }
                     for (int i = 0; i < 8; i++) font_draw(rgb_hi, 320 * HS, 256 * HS, 6 * HS, (5 + i * 9) * HS, diag_text[i], 255, 255, 160, HS);
@@ -918,7 +945,8 @@ int main(int argc, char **argv) {
                 SDL_RenderCopy(ren, side_tex, &sl, &dl);
                 SDL_RenderCopy(ren, side_tex, &sr, &dr);
             }
-            SDL_RenderCopy(ren, tex, NULL, &dst);
+            if (!(S.shader && gpu_ok && gpu_draw(ren, tex, show_w, show_h, dst, S.shader)))
+                SDL_RenderCopy(ren, tex, NULL, &dst);
             uint64_t d1 = SDL_GetPerformanceCounter();
             SDL_RenderPresent(ren);                                  /* (may wait for vsync - not counted as drawing) */
             presents++;

@@ -31,4 +31,5 @@ void audio_render(int16_t *out, int n, int hz);
 size_t amiga_state_save(uint8_t **out);          /* malloc'd snapshot; call only between frames */
 int amiga_state_load(const uint8_t *data, size_t n);  /* 1 = ok */
 int amiga_island(void);
+void amiga_run_ahead(void);   /* picture one frame ahead; machine state unchanged */
 #endif

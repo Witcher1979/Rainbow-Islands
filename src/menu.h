@@ -13,6 +13,8 @@ typedef struct {
     int widescreen;      /* side fill on wide screens: 0 off, 1 decorative border, 2 extended scenery, 3 blurred mirror */
     int fps;             /* index into FPS_CHOICES: 0 = 50 Hz original ... last = match monitor */
     int motion;          /* 0 = off, 1 = frame blend, 2 = interpolate (in-between positions at 4x detail) */
+    int runahead;        /* 1 = show the game one frame ahead (less input lag) */
+    int shader;          /* GPU shader: 0 off, 1 sharp bilinear, 2 CRT, 3 CRT curved */
 } Settings;
 
 #define FPS_COUNT 7

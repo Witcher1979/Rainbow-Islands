@@ -144,7 +144,10 @@ int main(int argc, char **argv) {
         FILE *sf = fopen(save_file, "wb"); fwrite(sd, 1, sn, sf); fclose(sf); free(sd);
         AM.max_frames = final;
     }
-    cpu_run();
+    if (getenv("RI_RUNAHEAD")) {                /* test: a speculative frame after every frame must change nothing */
+        int final = AM.max_frames;
+        while (AM.frame < final) { AM.max_frames = AM.frame + 1; cpu_run(); if (AM.frame < final) amiga_run_ahead(); }
+    } else cpu_run();
     if (wav) { wav_header(wav, wav_frames); fclose(wav); }
     if (AM.blitlog) fclose(AM.blitlog);
     if (getenv("RI_HIRES_TEST")) printf("hi-res renderer: %ld frames checked (%ld playfield lines), %ld differ from the real frame\n", hr_checked, hr_lines, hr_bad);

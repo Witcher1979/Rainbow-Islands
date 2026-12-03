@@ -52,7 +52,7 @@ target_link_libraries(ri_headless PRIVATE ri_core)
 # ---------------------------------------------------------------- the game
 find_package(SDL2 CONFIG)
 if(SDL2_FOUND)
-  add_executable(RainbowIslands src/main_sdl.c src/menu.c)
+  add_executable(RainbowIslands src/main_sdl.c src/menu.c src/gpu.c)
   if(TARGET SDL2::SDL2)
     target_link_libraries(RainbowIslands PRIVATE ri_core SDL2::SDL2)
   else()

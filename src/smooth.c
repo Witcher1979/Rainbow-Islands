@@ -10,10 +10,29 @@
 typedef struct { int con0, con1, w, h; uint32_t a, b, c, d; int amod, bmod, cmod, dmod; uint32_t afwm, alwm; } Blit;
 static Blit cur[2048]; static int ncur;
 static uint8_t curline[2048][160];   /* for background line copies: the source line as it was when copied */
-static SmUpdate upd[3];          /* [0] latest, [1] previous, [2] the one before */
+static SmUpdate upd_real[3], upd_spec[3];   /* [0] latest, [1] previous, [2] the one before */
+static SmUpdate *upd = upd_real;            /* run-ahead: the speculative frame works on its own copy */
+static struct { int frame, woff; } woff_tab[64];   /* display window seen per update (survives copies) */
+
+static void free_set(SmUpdate *set) {
+    for (int k = 0; k < 3; k++) { for (int i = 0; i < set[k].nspr; i++) free(set[k].spr[i].wr); set[k].nspr = 0; }
+}
+void smooth_spec_begin(void) {          /* copy the real history into the speculative one and switch to it */
+    free_set(upd_spec);
+    for (int k = 0; k < 3; k++) {
+        upd_spec[k] = upd_real[k];
+        for (int i = 0; i < upd_spec[k].nspr; i++) {
+            SmSprite *sp = &upd_spec[k].spr[i];
+            SmWrite *w = malloc(sizeof(SmWrite) * (size_t)(sp->nwr ? sp->nwr : 1));
+            memcpy(w, upd_real[k].spr[i].wr, sizeof(SmWrite) * (size_t)sp->nwr); sp->wr = w;
+        }
+    }
+    upd = upd_spec;
+}
+void smooth_use(int spec) { upd = spec ? upd_spec : upd_real; }
 
 void smooth_reset(void) {
-    for (int k = 0; k < 3; k++) { for (int i = 0; i < upd[k].nspr; i++) free(upd[k].spr[i].wr); memset(&upd[k], 0, sizeof upd[k]); }
+    free_set(upd_real); free_set(upd_spec); memset(upd_real, 0, sizeof upd_real); memset(upd_spec, 0, sizeof upd_spec); upd = upd_real;
     ncur = 0;
 }
 
@@ -459,6 +478,8 @@ int smooth_render_hires(double now, int S, const uint8_t *rgb1x, uint8_t *out) {
     }
     int nrows = cur->nrows;
     cur->woff = wrapmod(rowof[first] - first, nrows);           /* window position for this update */
+    woff_tab[cur->frame & 63].frame = cur->frame; woff_tab[cur->frame & 63].woff = cur->woff;
+    if (prev->woff < 0 && woff_tab[prev->frame & 63].frame == prev->frame) prev->woff = woff_tab[prev->frame & 63].woff;
     /* 2. how far between prev and cur are we? */
     double phase = 1.0; int interp = 0, wd = 0;
     int interval = cur->frame - prev->frame;

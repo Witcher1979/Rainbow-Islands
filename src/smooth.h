@@ -30,6 +30,8 @@ typedef struct {
 } SmUpdate;
 
 void smooth_reset(void);
+void smooth_spec_begin(void);   /* run-ahead: start a speculative copy of the capture history and use it */
+void smooth_use(int spec);       /* 1 = use the speculative copy (for drawing), 0 = the real one */
 void smooth_blit(int con0, int con1, int w, int h, uint32_t apt, uint32_t bpt, uint32_t cpt, uint32_t dpt,
                  int amod, int bmod, int cmod, int dmod, uint32_t afwm, uint32_t alwm);   /* from the blitter */
 void smooth_frame_end(int frame);                        /* at vertical blank */

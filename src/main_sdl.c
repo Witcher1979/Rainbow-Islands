@@ -34,7 +34,32 @@ static uint8_t test_bg[320 * 256 * 3];
 static void on_frame(int frame) { (void)frame; display_render(rgb); }
 static void on_input(int frame) { (void)frame; }
 static SDL_AudioDeviceID adev;
-static void on_audio(const int16_t *lr, int n) { if (adev) SDL_QueueAudio(adev, lr, (uint32_t)n * 4); }
+/* Audio: the game always runs at exactly 50 Hz from the PC clock. Each game frame produces 882 stereo samples;
+   they are resampled by at most +/-DRC_MAX to keep the device queue near AUDIO_TARGET, so the sound card's
+   clock can never slow the game down and the buffer never runs dry (dynamic rate control). */
+#define AUDIO_TARGET (882 * 4)               /* samples queued we aim for: ~80 ms */
+static double DRC_MAX = 0.005;               /* max resampling (0.5 %, inaudible) */
+static int underruns;
+static void on_audio(const int16_t *lr, int n) {
+    if (!adev) return;
+    uint32_t q = SDL_GetQueuedAudioSize(adev) / 4;
+    if (q == 0) underruns++;
+    double err = ((double)AUDIO_TARGET - (double)q) / AUDIO_TARGET;     /* >0: buffer low -> make more */
+    double ratio = 1.0 + err * DRC_MAX;
+    if (ratio > 1.0 + DRC_MAX) ratio = 1.0 + DRC_MAX;
+    if (ratio < 1.0 - DRC_MAX) ratio = 1.0 - DRC_MAX;
+    static int16_t out[2 * 2048];
+    int m = (int)(n * ratio + 0.5);
+    if (m < 2) m = 2;
+    if (m > 2048) m = 2048;
+    for (int i = 0; i < m; i++) {                       /* linear resample n -> m samples */
+        double pos = (double)i * (n - 1) / (m - 1); int k = (int)pos; double f = pos - k;
+        int k2 = k + 1 < n ? k + 1 : k;
+        out[2 * i] = (int16_t)(lr[2 * k] * (1 - f) + lr[2 * k2] * f);
+        out[2 * i + 1] = (int16_t)(lr[2 * k + 1] * (1 - f) + lr[2 * k2 + 1] * f);
+    }
+    SDL_QueueAudio(adev, out, (uint32_t)m * 4);
+}
 
 static uint8_t *load(const char *p, size_t *n) {
     FILE *f = ri_fopen(p, "rb");
@@ -94,7 +119,7 @@ static void apply_window(SDL_Window *win, const Settings *s) {
     int want_hz = FPS_CHOICES[s->fps];
     if (s->fullscreen) {
         int res_differs = s->res_w && s->res_h && (s->res_w != desk.w || s->res_h != desk.h);
-        int hz_differs = want_hz && desk.refresh_rate && want_hz != desk.refresh_rate && want_hz != 50;
+        int hz_differs = want_hz && desk.refresh_rate && want_hz != desk.refresh_rate;
         if (res_differs || hz_differs) {                       /* exclusive fullscreen: ask for size and refresh */
             SDL_DisplayMode m, got; memset(&m, 0, sizeof m);
             m.w = s->res_w ? s->res_w : desk.w; m.h = s->res_h ? s->res_h : desk.h; m.refresh_rate = want_hz;
@@ -159,7 +184,7 @@ static const char *LABELS[M_COUNT] = {"DISPLAY", "RESOLUTION", "PICTURE", "FILTE
                                       "JUMP", "SOUND", "INFINITE LIVES", "START GAME", "QUIT"};
 static const char *HELP[M_COUNT] = {
     "WINDOWED OR FULLSCREEN", "SCREEN OR WINDOW SIZE", "HOW THE 4:3 PICTURE FILLS THE SCREEN",
-    "SHARP PIXELS OR SMOOTH SCALING", "SCREEN REFRESH - THE GAME ITSELF ALWAYS RUNS AT 50 HZ",
+    "SHARP PIXELS OR SMOOTH SCALING", "GAME RUNS AT 50 HZ. MATCH MONITOR IS SMOOTHEST; 50 IN FULLSCREEN USES A 50 HZ MODE",
     "BLEND BETWEEN GAME FRAMES AT HIGH REFRESH (FULL INTERPOLATION LATER)", "SHOWS MORE OF THE LEVEL - NOT AVAILABLE YET",
     "UP JUMPS AS ON THE AMIGA, OR USE A JUMP BUTTON", "", "", "PRESS ENTER OR A TO PLAY", ""};
 
@@ -547,6 +572,7 @@ int main(int argc, char **argv) {
     const char *shot = NULL, *install_src = NULL, *install_shot = NULL;
     int max_frames = 0, no_menu = 0, reinstall = 0;
     int o_lives = 0, o_jump = 0, o_nosound = 0, o_full = 0;
+    if (getenv("RI_DRC_MAX")) DRC_MAX = atof(getenv("RI_DRC_MAX"));
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--lives")) o_lives = 1;
         else if (!strcmp(argv[i], "--jump-button")) o_jump = 1;
@@ -587,6 +613,8 @@ int main(int argc, char **argv) {
     if (o_nosound) S.sound = 0;
     if (o_full) S.fullscreen = 1;
 
+    ri_timer_precise(1);           /* 1 ms sleeps on Windows (default is ~15.6 ms) */
+    SDL_SetHint("SDL_TIMER_RESOLUTION", "1");
     build_res_list();
     SDL_Window *win = SDL_CreateWindow("Rainbow Islands", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, 960, 768, SDL_WINDOW_RESIZABLE);
     if (!win) { fprintf(stderr, "SDL_CreateWindow: %s\n", SDL_GetError()); return 1; }
@@ -626,13 +654,14 @@ int main(int argc, char **argv) {
         adev = 0;
         if (S.sound) {
             SDL_AudioSpec want, have; memset(&want, 0, sizeof want);
-            want.freq = 44100; want.format = AUDIO_S16SYS; want.channels = 2; want.samples = 512;
+            want.freq = 44100; want.format = AUDIO_S16SYS; want.channels = 2; want.samples = 1024;
             adev = SDL_OpenAudioDevice(NULL, 0, &want, &have, 0);
             if (adev && have.freq == 44100 && have.channels == 2 && have.format == AUDIO_S16SYS) {
                 AM.opt_audio = 1; AM.audio_hz = 44100; AM.audio_n = 882; AM.on_audio = on_audio;
-                static int16_t silence[882 * 2 * 2];
-                SDL_QueueAudio(adev, silence, sizeof silence);
+                static int16_t silence[AUDIO_TARGET * 2];
+                SDL_QueueAudio(adev, silence, sizeof silence);         /* start at the target level */
                 SDL_PauseAudioDevice(adev, 0);
+                underruns = 0;
             } else {
                 if (adev) SDL_CloseAudioDevice(adev);
                 adev = 0; fprintf(stderr, "sound unavailable (%s) - continuing without it\n", SDL_GetError());
@@ -650,7 +679,6 @@ int main(int argc, char **argv) {
         uint64_t freq = SDL_GetPerformanceFrequency(), t_last = SDL_GetPerformanceCounter(), t_present = t_last;
         const uint64_t game_ticks = freq / 50, present_ticks = freq / (uint64_t)hz;
         uint64_t acc = 0;
-        const uint32_t fb = 882 * 4, target = 882 * 4 * 3;       /* one game frame of audio; ~60 ms buffered */
         int frames_run = 0, presents = 0; uint64_t stat_t0 = t_last, vs_t0 = t_last;
         int playing = 1, paused = 0, pad_start_prev = 0, pad_back_prev = 0, open_menu = 0;
         while (playing) {
@@ -704,7 +732,7 @@ int main(int argc, char **argv) {
                 if (pm_shot) { pm_shot = NULL; }
                 if (r == 1) { playing = 0; continue; }
                 if (r == 2) { playing = 0; running = 0; continue; }
-                if (adev) { static int16_t sil[882 * 2 * 2]; SDL_QueueAudio(adev, sil, sizeof sil); SDL_PauseAudioDevice(adev, 0); }
+                if (adev) { static int16_t sil[AUDIO_TARGET * 2]; SDL_QueueAudio(adev, sil, sizeof sil); SDL_PauseAudioDevice(adev, 0); }
                 t_last = t_present = SDL_GetPerformanceCounter(); acc = 0;
                 continue;
             }
@@ -721,18 +749,10 @@ int main(int argc, char **argv) {
             uint64_t now = SDL_GetPerformanceCounter();
             if (!paused) {
                 int ran = 0;
-                if (adev) {
-                    while (SDL_GetQueuedAudioSize(adev) < target && ran < 5) {
-                        memcpy(rgb_prev, rgb, sizeof rgb); AM.max_frames = AM.frame + 1; cpu_run(); ran++;
-                    }
-                    uint32_t q = SDL_GetQueuedAudioSize(adev);
-                    t = (double)((int64_t)target + fb - (int64_t)q) / fb;
-                } else {
-                    acc += now - t_last;
-                    if (acc > game_ticks * 5) acc = game_ticks * 5;
-                    while (acc >= game_ticks) { memcpy(rgb_prev, rgb, sizeof rgb); AM.max_frames = AM.frame + 1; cpu_run(); acc -= game_ticks; ran++; }
-                    t = (double)acc / game_ticks;
-                }
+                acc += now - t_last;
+                if (acc > game_ticks * 5) acc = game_ticks * 5;         /* after a stall, don't fast-forward */
+                while (acc >= game_ticks) { memcpy(rgb_prev, rgb, sizeof rgb); AM.max_frames = AM.frame + 1; cpu_run(); acc -= game_ticks; ran++; }
+                t = (double)acc / game_ticks;
                 frames_run += ran;
                 if (max_frames && AM.frame >= max_frames) { playing = 0; running = 0; }
             }
@@ -764,12 +784,13 @@ int main(int argc, char **argv) {
                 uint64_t n2 = SDL_GetPerformanceCounter();
                 if (n2 + freq / 4 < t_present || n2 > t_present + freq / 5) t_present = n2;   /* resync after stalls */
                 while ((n2 = SDL_GetPerformanceCounter()) < t_present) {
-                    uint64_t left_ms = (t_present - n2) * 1000 / freq;
-                    if (left_ms > 2) SDL_Delay((uint32_t)(left_ms - 1));      /* sleep, then spin the last ms */
+                    uint64_t left_us = (t_present - n2) * 1000000 / freq;
+                    if (left_us > 2500) SDL_Delay((uint32_t)((left_us - 1500) / 1000));   /* sleep, then spin the rest */
                 }
             }
             if (getenv("RI_FPS_STATS") && now - stat_t0 >= freq) {
-                fprintf(stderr, "presented %d fps, game %d fps (target %d / 50)\n", presents, frames_run, hz);
+                fprintf(stderr, "presented %d fps, game %d fps (target %d / 50), audio queue %u samples, underruns %d\n",
+                        presents, frames_run, hz, adev ? SDL_GetQueuedAudioSize(adev) / 4 : 0, underruns);
                 presents = frames_run = 0; stat_t0 = now;
             }
         }
@@ -779,6 +800,7 @@ int main(int argc, char **argv) {
         SDL_SetWindowFullscreen(win, 0);
         if (shot) break;
     }
+    ri_timer_precise(0);
     SDL_Quit();
     return 0;
 }

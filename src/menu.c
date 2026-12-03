@@ -11,13 +11,15 @@ void settings_default(Settings *s) {
     memset(s, 0, sizeof *s);
     s->fullscreen = 0; s->res_w = 0; s->res_h = 0; s->aspect = 0; s->smooth = 0;
     s->jump_button = 0; s->sound = 1; s->lives = 0; s->widescreen = 0;
+    s->fps = FPS_COUNT - 1; s->motion = 1;          /* match monitor + frame blend */
 }
 
 void settings_load(Settings *s, const char *path) {
     FILE *f = ri_fopen(path, "r");
     if (!f) return;
-    char k[64]; int v;
+    char k[64]; int v, version = 1;
     while (fscanf(f, " %63[^=]=%d", k, &v) == 2) {
+        if (!strcmp(k, "version")) version = v;
         if (!strcmp(k, "fullscreen")) s->fullscreen = v != 0;
         else if (!strcmp(k, "res_w")) s->res_w = v;
         else if (!strcmp(k, "res_h")) s->res_h = v;
@@ -30,12 +32,13 @@ void settings_load(Settings *s, const char *path) {
         else if (!strcmp(k, "motion")) s->motion = v != 0;
     }
     fclose(f);
+    if (version < 2) { s->fps = FPS_COUNT - 1; s->motion = 1; }   /* earlier files had a 50 Hz default */
 }
 
 void settings_save(const Settings *s, const char *path) {
     FILE *f = ri_fopen(path, "w");
     if (!f) return;
-    fprintf(f, "fullscreen=%d\nres_w=%d\nres_h=%d\naspect=%d\nsmooth=%d\njump_button=%d\nsound=%d\nlives=%d\nfps=%d\nmotion=%d\n",
+    fprintf(f, "version=2\nfullscreen=%d\nres_w=%d\nres_h=%d\naspect=%d\nsmooth=%d\njump_button=%d\nsound=%d\nlives=%d\nfps=%d\nmotion=%d\n",
             s->fullscreen, s->res_w, s->res_h, s->aspect, s->smooth, s->jump_button, s->sound, s->lives, s->fps, s->motion);
     fclose(f);
 }

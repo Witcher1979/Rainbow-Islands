@@ -15,6 +15,9 @@ int   ri_exists(const char *path);
    Returns 0 on cancel or where no native dialog exists (drag-and-drop / command line are used instead). */
 int   ri_pick_lha(char *out, size_t n);
 
+/* 1 = request 1 ms timer/sleep precision (Windows timeBeginPeriod), 0 = release it. No-op elsewhere. */
+void  ri_timer_precise(int on);
+
 /* Base folder for installed data, settings and saves (ends with a separator). Set once at start-up. */
 extern char RI_BASE[1024];
 void  ri_path(char *out, size_t n, const char *rel);   /* RI_BASE + rel */

@@ -38,7 +38,7 @@ if(NOT MSVC)
   target_link_libraries(ri_core PUBLIC m)
 endif()
 if(WIN32)
-  target_link_libraries(ri_core PUBLIC comdlg32)
+  target_link_libraries(ri_core PUBLIC comdlg32 winmm)
 endif()
 
 # headless validator / batch runner (no SDL needed)

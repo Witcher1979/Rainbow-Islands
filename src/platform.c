@@ -12,6 +12,7 @@ void ri_path(char *out, size_t n, const char *rel) { snprintf(out, n, "%s%s", RI
 #endif
 #include <windows.h>
 #include <commdlg.h>
+#include <mmsystem.h>
 #include <direct.h>
 #include <io.h>
 #include <stdlib.h>
@@ -40,6 +41,8 @@ int ri_rename(const char *a, const char *b) {
 int ri_remove(const char *p) { wchar_t *w = widen(p); int r = _wremove(w); free(w); return r; }
 int ri_exists(const char *p) { wchar_t *w = widen(p); int r = _waccess(w, 0) == 0; free(w); return r; }
 
+void ri_timer_precise(int on) { if (on) timeBeginPeriod(1); else timeEndPeriod(1); }
+
 int ri_pick_lha(char *out, size_t n) {
     wchar_t file[1024] = L"";
     OPENFILENAMEW ofn;
@@ -63,4 +66,5 @@ int ri_rename(const char *a, const char *b) { return rename(a, b); }
 int ri_remove(const char *p) { return remove(p); }
 int ri_exists(const char *p) { return access(p, F_OK) == 0; }
 int ri_pick_lha(char *out, size_t n) { (void)out; (void)n; return 0; }
+void ri_timer_precise(int on) { (void)on; }
 #endif

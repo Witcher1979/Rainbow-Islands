@@ -59,8 +59,8 @@ Run `RainbowIslands.exe`. After the one-time setup, a settings menu opens first:
 | Resolution | your monitor's modes plus common sizes (1280×720, 1920×1080, 2560×1440, 3440×1440, 3840×2160 …); "desktop" in fullscreen |
 | Picture | original 4:3 (centred, bars at the sides on widescreen screens) / stretch to fill / integer scale (sharpest, square pixels) |
 | Filter | sharp / smooth |
-| Frame rate | 50 (original) / 60 / 100 / 120 / 140 / 144 / match monitor |
-| Smooth motion | off / frame blend (only used above 50 fps) |
+| Frame rate | match monitor (default) / 50 / 60 / 100 / 120 / 140 / 144 |
+| Smooth motion | frame blend (default) / off |
 | Widescreen playfield | shown greyed out – not available yet (seeing more of the level needs changes to the game's drawing code; planned) |
 | Jump | up = jump (Amiga) / jump button |
 | Sound | on / off |
@@ -78,8 +78,12 @@ change. The frame-rate setting controls how often the **screen** refreshes:
   otherwise a precise timer does. In exclusive fullscreen (a chosen resolution) the monitor is asked for
   that refresh rate. If vsync is requested but not honoured by the driver, the game notices and falls
   back to the timer.
-- Game frames are clocked from the sound output, so picture and sound stay locked together. (With sound
-  off, a fixed 50 Hz timer is used.)
+- The game is clocked by the PC's high-resolution timer at exactly 50.000 Hz, so its speed never drifts.
+  Sound follows it through dynamic rate control: each frame's audio is resampled by at most 0.5 %
+  (inaudible) to keep ~80 ms buffered, so the sound card can neither slow the game nor run dry.
+- **50 fps in fullscreen** asks the monitor for a 50 Hz mode; many monitors and TVs support it, and then
+  scrolling is perfectly smooth, exactly as on a PAL Amiga. In a window, or on a screen without 50 Hz,
+  *match monitor* with frame blend is the smoothest choice until full interpolation arrives.
 - **Smooth motion – frame blend** cross-fades between the last two game frames according to the exact
   sub-frame time. It removes the uneven judder of showing 50 game frames on a 120/140/144 Hz screen,
   at the cost of slight softness on fast movement and one game frame (20 ms) of extra delay.

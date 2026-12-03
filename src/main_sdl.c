@@ -173,7 +173,7 @@ static void menu_value(const Settings *s, int item, char *out, size_t n) {
         else snprintf(out, n, "%d X %d", s->res_w, s->res_h);
         break;
     case M_ASPECT: snprintf(out, n, "%s", s->aspect == 0 ? "ORIGINAL 4:3" : s->aspect == 1 ? "STRETCH TO FILL" : "INTEGER SCALE"); break;
-    case M_FILTER: snprintf(out, n, "%s", s->smooth ? "SMOOTH" : "SHARP"); break;
+    case M_FILTER: snprintf(out, n, "%s", s->smooth == 2 ? "PIXEL ART (SCALE4X)" : s->smooth ? "SMOOTH" : "SHARP"); break;
     case M_FPS:
         if (FPS_CHOICES[s->fps]) snprintf(out, n, "%d FPS%s", FPS_CHOICES[s->fps], s->fps == 0 ? " (ORIGINAL)" : "");
         else snprintf(out, n, "MATCH MONITOR");
@@ -190,7 +190,7 @@ static const char *LABELS[M_COUNT] = {"DISPLAY", "RESOLUTION", "PICTURE", "FILTE
                                       "JUMP", "SOUND", "INFINITE LIVES", "START GAME", "QUIT"};
 static const char *HELP[M_COUNT] = {
     "WINDOWED OR FULLSCREEN", "SCREEN OR WINDOW SIZE", "HOW THE 4:3 PICTURE FILLS THE SCREEN",
-    "SHARP PIXELS OR SMOOTH SCALING", "GAME RUNS AT 50 HZ. MATCH MONITOR IS SMOOTHEST; 50 IN FULLSCREEN USES A 50 HZ MODE",
+    "PIXEL ART ROUNDS EDGES AT 4X DETAIL; SHARP KEEPS SQUARE PIXELS; SMOOTH BLURS", "GAME RUNS AT 50 HZ. MATCH MONITOR IS SMOOTHEST; 50 IN FULLSCREEN USES A 50 HZ MODE",
     "INTERPOLATE DRAWS IN-BETWEEN POSITIONS (4X DETAIL); BLEND CROSS-FADES", "SHOWS MORE OF THE LEVEL - NOT AVAILABLE YET",
     "UP JUMPS AS ON THE AMIGA, OR USE A JUMP BUTTON", "", "", "PRESS ENTER OR A TO PLAY", ""};
 
@@ -235,7 +235,7 @@ static void menu_change(Settings *s, int item, int dir) {
     case M_DISPLAY: s->fullscreen = !s->fullscreen; break;
     case M_RES: { int i = res_index(s) + dir; if (i < 0) i = nres - 1; if (i >= nres) i = 0; s->res_w = RES[i].w; s->res_h = RES[i].h; break; }
     case M_ASPECT: s->aspect = (s->aspect + 3 + dir) % 3; break;
-    case M_FILTER: s->smooth = !s->smooth; break;
+    case M_FILTER: s->smooth = (s->smooth + 3 + dir) % 3; break;
     case M_FPS: s->fps = (s->fps + FPS_COUNT + dir) % FPS_COUNT; break;
     case M_MOTION: s->motion = (s->motion + 3 + dir) % 3; break;
     case M_JUMP: s->jump_button = !s->jump_button; break;
@@ -651,7 +651,9 @@ int main(int argc, char **argv) {
         /* ---- apply settings ---- */
         apply_window(win, &S);
         SDL_SetHint("SDL_RENDER_SCALE_QUALITY", S.smooth ? "1" : "0");
-        int interp = S.motion == 2;
+        int interp = S.motion == 2 || S.smooth == 2;      /* the 4x renderer: interpolation and/or pixel-art upscaling */
+        int moving = S.motion == 2;
+        SM_HD = S.smooth == 2;
         SDL_Texture *tex = SDL_CreateTexture(ren, SDL_PIXELFORMAT_RGB24, SDL_TEXTUREACCESS_STREAMING,
                                              interp ? 320 * HS : 320, interp ? 256 * HS : 256);
         int jump_button = S.jump_button, fullscreen = S.fullscreen;
@@ -684,7 +686,7 @@ int main(int argc, char **argv) {
         int hz = FPS_CHOICES[S.fps] ? FPS_CHOICES[S.fps] : mon_hz;
         int vsync = hz >= mon_hz - 1 && hz <= mon_hz + 1;            /* let the display pace us when rates match */
         SDL_RenderSetVSync(ren, vsync);
-        int blend = S.motion == 1 && hz != 50;
+        int blend = S.motion == 1 && hz != 50 && !interp;
         uint64_t freq = SDL_GetPerformanceFrequency(), t_last = SDL_GetPerformanceCounter(), t_present = t_last;
         const uint64_t game_ticks = freq / 50, present_ticks = freq / (uint64_t)hz;
         uint64_t acc = 0;
@@ -799,7 +801,7 @@ int main(int argc, char **argv) {
             }
             int show_w = 320, show_h = 256;
             if (interp) {                                          /* in-between picture at 4x detail */
-                smooth_render_hires(paused ? -1.0 : (double)AM.frame + t, HS, rgb, rgb_hi);
+                smooth_render_hires(paused || !moving ? -1.0 : (double)AM.frame + t, HS, rgb, rgb_hi);
                 if (diag_on) {
                     for (int y = 2 * HS; y < (2 + 8 * 9 + 4) * HS; y++) for (int x = 2 * HS; x < 318 * HS; x++) { uint8_t *o = rgb_hi + ((size_t)y * 320 * HS + x) * 3; o[0] /= 4; o[1] /= 4; o[2] /= 4; }
                     for (int i = 0; i < 8; i++) font_draw(rgb_hi, 320 * HS, 256 * HS, 6 * HS, (5 + i * 9) * HS, diag_text[i], 255, 255, 160, HS);

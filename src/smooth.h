@@ -44,5 +44,6 @@ int smooth_compose(double phase, int S, uint8_t *out);
    what the game actually drew in memory. Returns number of differing pixels (or -1 if no update). */
 long smooth_selftest(void);
 
+extern int SM_HD;   /* 1 = pixel-art upscaling (Scale4x) of background and objects when S == 4 */
 int smooth_render_hires(double now_frames, int S, const uint8_t *rgb1x, uint8_t *out_rgb);   /* now < 0: exact */
 #endif

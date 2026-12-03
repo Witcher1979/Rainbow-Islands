@@ -6,7 +6,7 @@ typedef struct {
     int fullscreen;      /* 0 window, 1 fullscreen */
     int res_w, res_h;    /* 0,0 = desktop size (fullscreen) / default window size */
     int aspect;          /* 0 original 4:3, 1 stretch to fill, 2 integer scale (sharp, square pixels) */
-    int smooth;          /* 0 sharp (nearest), 1 smooth (linear) */
+    int smooth;          /* 0 sharp (nearest), 1 smooth (linear), 2 pixel art (Scale4x upscaling) */
     int jump_button;     /* 0 up = jump (Amiga), 1 jump button */
     int sound;           /* 1 on */
     int lives;           /* 1 infinite lives */

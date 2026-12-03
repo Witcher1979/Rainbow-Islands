@@ -24,7 +24,7 @@ void settings_load(Settings *s, const char *path) {
         else if (!strcmp(k, "res_w")) s->res_w = v;
         else if (!strcmp(k, "res_h")) s->res_h = v;
         else if (!strcmp(k, "aspect")) s->aspect = (v >= 0 && v <= 2) ? v : 0;
-        else if (!strcmp(k, "smooth")) s->smooth = v != 0;
+        else if (!strcmp(k, "smooth")) s->smooth = (v >= 0 && v <= 2) ? v : 0;
         else if (!strcmp(k, "jump_button")) s->jump_button = v != 0;
         else if (!strcmp(k, "sound")) s->sound = v != 0;
         else if (!strcmp(k, "lives")) s->lives = v != 0;

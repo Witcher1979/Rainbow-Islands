@@ -229,7 +229,39 @@ static const uint8_t *bg_row(const SmUpdate *n, const SmUpdate *p, int dy, int q
     return n->bg[n->nrows - 1];
 }
 
+/* Scale2x / Scale4x (EPX family): pixel-art upscaling that rounds diagonal edges without blurring or
+   inventing colours - every output pixel is a copy of one of the original pixels. */
+int SM_HD;
+#define SCALE2X_BODY(T)                                                                                   \
+    for (int y = 0; y < h; y++) {                                                                         \
+        const T *r0 = src + (size_t)(y > 0 ? y - 1 : 0) * w, *r1 = src + (size_t)y * w,                  \
+                *r2 = src + (size_t)(y < h - 1 ? y + 1 : h - 1) * w;                                      \
+        T *d0 = dst + (size_t)(2 * y) * 2 * w, *d1 = d0 + 2 * w;                                          \
+        for (int x = 0; x < w; x++) {                                                                     \
+            T B = r0[x], H = r2[x], E = r1[x], D = r1[x > 0 ? x - 1 : 0], F = r1[x < w - 1 ? x + 1 : w - 1]; \
+            if (B != H && D != F) {                                                                       \
+                d0[2 * x] = D == B ? D : E; d0[2 * x + 1] = B == F ? F : E;                               \
+                d1[2 * x] = D == H ? D : E; d1[2 * x + 1] = H == F ? F : E;                               \
+            } else d0[2 * x] = d0[2 * x + 1] = d1[2 * x] = d1[2 * x + 1] = E;                             \
+        }                                                                                                 \
+    }
+static void scale2x8(const uint8_t *src, int w, int h, uint8_t *dst) { SCALE2X_BODY(uint8_t) }
+static void scale2x32(const uint32_t *src, int w, int h, uint32_t *dst) { SCALE2X_BODY(uint32_t) }
+static void scale4x8(const uint8_t *src, int w, int h, uint8_t *dst) {
+    static uint8_t *tmp; static size_t cap; size_t need = (size_t)w * h * 4;
+    if (need > cap) { free(tmp); tmp = malloc(need); cap = need; }
+    scale2x8(src, w, h, tmp); scale2x8(tmp, 2 * w, 2 * h, dst);
+}
+/* the whole 1x RGB frame at 4x (for the score bar and screens that are not the playfield) */
+static void scale4x_rgb(const uint8_t *rgb, uint8_t *out) {
+    static uint32_t a[320 * 256], b[640 * 512], c[1280 * 1024];
+    for (int i = 0; i < 320 * 256; i++) a[i] = (uint32_t)rgb[3 * i] << 16 | (uint32_t)rgb[3 * i + 1] << 8 | rgb[3 * i + 2];
+    scale2x32(a, 320, 256, b); scale2x32(b, 640, 512, c);
+    for (int i = 0; i < 1280 * 1024; i++) { out[3 * i] = (uint8_t)(c[i] >> 16); out[3 * i + 1] = (uint8_t)(c[i] >> 8); out[3 * i + 2] = (uint8_t)c[i]; }
+}
+
 static int compose_update(const SmUpdate *n, const SmUpdate *p, double phase, int S, uint8_t *out) {
+    int hd = SM_HD && S == 4;
     int ok = p && n->valid && p->valid && n->nrows == p->nrows;
     if (!n->nrows) return 0;
     if (!ok) phase = 1.0;
@@ -241,7 +273,21 @@ static int compose_update(const SmUpdate *n, const SmUpdate *p, double phase, in
     /* background: N's rows shifted back by (1 - phase) * dy lines, at 1/S line precision */
     double shift = (1.0 - phase) * dy;
     const uint8_t *cached = NULL;
-    for (int Y = 0; Y < H; Y++) {
+    if (hd) {               /* background rows (with a margin for sliding) upscaled as one picture */
+        enum { M = 40 };
+        int R = n->nrows + 2 * M;
+        static uint8_t *bg1, *bg4; static size_t cap1;
+        if ((size_t)R * 320 > cap1) { free(bg1); free(bg4); cap1 = (size_t)R * 320; bg1 = malloc(cap1); bg4 = malloc(cap1 * 16); }
+        for (int q = 0; q < R; q++) decode_bytes(bg_row(n, p, dy, q - M), bg1 + (size_t)q * 320);
+        scale4x8(bg1, 320, R, bg4);
+        for (int Y = 0; Y < H; Y++) {
+            double fq = ((double)Y / S - shift + M) * S;
+            int sub = (int)(fq >= 0 ? fq + 1e-6 : fq - 1 + 1e-6);
+            if (sub < 0) sub = 0; if (sub >= R * 4) sub = R * 4 - 1;
+            memcpy(out + (size_t)Y * W, bg4 + (size_t)sub * W, (size_t)W);
+        }
+    }
+    else for (int Y = 0; Y < H; Y++) {
         double fq = (double)Y / S - shift;
         int q = (int)(fq >= 0 ? fq : fq - 1);         /* floor */
         const uint8_t *addr = bg_row(n, p, dy, q);
@@ -271,6 +317,41 @@ static int compose_update(const SmUpdate *n, const SmUpdate *p, double phase, in
             }
         }
         int DX = (int)((sx - s->x) * S + (sx >= s->x ? 0.5 : -0.5)), DY = (int)((sy - s->y) * S + (sy >= s->y ? 0.5 : -0.5));
+        if (hd && s->w > 0 && s->h > 0 && s->w <= 400 && s->h <= 300) {
+            /* the object as a small picture: per pixel which planes it writes (mask) and their values,
+               upscaled, then laid over the background. Writes outside its box (edge wrap) stay as they are. */
+            int pw = s->w + 2, ph = s->h + 2;
+            static uint8_t *pk, *pk4; static size_t pcap;
+            if ((size_t)pw * ph > pcap) { free(pk); free(pk4); pcap = (size_t)pw * ph; pk = malloc(pcap); pk4 = malloc(pcap * 16); }
+            memset(pk, 0, (size_t)pw * ph);
+            for (int k = 0; k < s->nwr; k++) {
+                const SmWrite *w = &s->wr[k];
+                int px = w->x - s->x + 1, py = w->row - s->y + 1;
+                uint8_t m = (uint8_t)(1u << w->plane), v = w->bit ? m : 0;
+                if (px >= 1 && px <= s->w && py >= 1 && py <= s->h) {
+                    uint8_t *c = pk + (size_t)py * pw + px;
+                    *c = (uint8_t)((*c | (m << 4)) & ~m) | v;          /* high nibble: planes written, low: values */
+                } else {
+                    for (int yy = 0; yy < S; yy++) {
+                        int Y = w->row * S + yy + DY; if (Y < 0 || Y >= H) continue;
+                        uint8_t *o = out + (size_t)Y * W;
+                        for (int xx = 0; xx < S; xx++) { int X = w->x * S + xx + DX; if (X >= 0 && X < W) o[X] = (uint8_t)((o[X] & ~m) | v); }
+                    }
+                }
+            }
+            scale4x8(pk, pw, ph, pk4);
+            int ox = (s->x - 1) * 4 + DX, oy = (s->y - 1) * 4 + DY;
+            for (int yy = 0; yy < ph * 4; yy++) {
+                int Y = oy + yy; if (Y < 0 || Y >= H) continue;
+                const uint8_t *src = pk4 + (size_t)yy * pw * 4; uint8_t *o = out + (size_t)Y * W;
+                for (int xx = 0; xx < pw * 4; xx++) {
+                    uint8_t c = src[xx]; if (!c) continue;
+                    int X = ox + xx; if (X < 0 || X >= W) continue;
+                    uint8_t m = c >> 4; o[X] = (uint8_t)((o[X] & ~m) | (c & 15));
+                }
+            }
+            continue;
+        }
         for (int k = 0; k < s->nwr; k++) {
             const SmWrite *w = &s->wr[k];
             uint8_t m = (uint8_t)(1u << w->plane), v = w->bit ? m : 0;
@@ -353,6 +434,9 @@ int smooth_render_hires(double now, int S, const uint8_t *rgb1x, uint8_t *out) {
     SM_SHOWN_BUFFER = shown; SM_MIXED_BUFFERS = mixed;
     SmUpdate *cur = shown >= 0 ? &upd[shown] : NULL, *prev = shown >= 0 ? &upd[shown + 1] : NULL;
     int ok = cur && !mixed && cur->valid && cur->nrows;
+    static uint8_t *full; int hd = SM_HD && S == 4;
+    if (hd) { if (!full) full = malloc(1280 * 1024 * 3); scale4x_rgb(rgb1x, full); }
+    if (!ok && hd) { memcpy(out, full, 1280 * 1024 * 3); return 0; }
     if (!ok) {              /* not a normal playfield frame (or the original tore): show the frame as it is */
         for (int y = 0; y < 256 * S; y++) {
             const uint8_t *src = rgb1x + (size_t)(y / S) * 320 * 3; uint8_t *o = out + (size_t)y * W * 3;
@@ -389,6 +473,8 @@ int smooth_render_hires(double now, int S, const uint8_t *rgb1x, uint8_t *out) {
                 const uint8_t *src = idx + (size_t)R * W;
                 const uint8_t (*pal)[3] = (const uint8_t (*)[3])DISP_LINE_PAL[y];
                 for (int x = 0; x < W; x++) { const uint8_t *c = pal[src[x] & 31]; o[3 * x] = c[0]; o[3 * x + 1] = c[1]; o[3 * x + 2] = c[2]; }
+            } else if (hd) {
+                memcpy(o, full + ((size_t)(y * S + k) * W) * 3, (size_t)W * 3);
             } else {
                 const uint8_t *src = rgb1x + (size_t)y * 320 * 3;
                 for (int x = 0; x < 320; x++) for (int j = 0; j < S; j++) memcpy(o + 3 * (x * S + j), src + 3 * x, 3);

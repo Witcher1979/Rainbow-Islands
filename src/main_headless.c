@@ -55,7 +55,16 @@ static void on_frame(int frame) {
     if (getenv("RI_HIRES_TEST")) {            /* compare the interpolated renderer at phase 1 with the real frame */
         static uint8_t *hi; if (!hi) hi = malloc(1280 * 1024 * 3);
         display_render(rgb);
-        int lines = smooth_render_hires(-1.0, 4, rgb, hi);
+        int lines;
+        if (getenv("RI_HD_CHECK")) {          /* compare the upscaled picture with plain 4x pixels */
+            static uint8_t *nn; static long frames, px, worst; if (!nn) nn = malloc(1280 * 1024 * 3);
+            SM_HD = 0; smooth_render_hires(frame + 0.5, 4, rgb, nn);
+            SM_HD = 1; smooth_render_hires(frame + 0.5, 4, rgb, hi); SM_HD = 0;
+            long d = 0; for (long i = 0; i < 1280L * 1024; i++) d += memcmp(nn + 3 * i, hi + 3 * i, 3) != 0;
+            frames++; px += d; if (d > worst) worst = d;
+            if (frame % 200 == 0) fprintf(stderr, "upscaler: %ld frames, average %.2f%% of pixels changed by edge smoothing, worst %.2f%%\n", frames, 100.0 * px / frames / (1280.0 * 1024), 100.0 * worst / (1280.0 * 1024));
+        }
+        lines = smooth_render_hires(-1.0, 4, rgb, hi);
         extern int SM_SHOWN_BUFFER, SM_MIXED_BUFFERS;
         static long torn; if (lines && SM_MIXED_BUFFERS) torn++;
         if (getenv("RI_TORN_REPORT") && frame == AM.max_frames) fprintf(stderr, "frames where the original display switched buffers part-way down (tear): %ld\n", torn);

@@ -799,8 +799,7 @@ int main(int argc, char **argv) {
             }
             int show_w = 320, show_h = 256;
             if (interp) {                                          /* in-between picture at 4x detail */
-                double ph = smooth_phase((double)AM.frame + (paused ? 1.0 : t));
-                smooth_render_hires(ph, HS, rgb, rgb_hi);
+                smooth_render_hires(paused ? -1.0 : (double)AM.frame + t, HS, rgb, rgb_hi);
                 if (diag_on) {
                     for (int y = 2 * HS; y < (2 + 8 * 9 + 4) * HS; y++) for (int x = 2 * HS; x < 318 * HS; x++) { uint8_t *o = rgb_hi + ((size_t)y * 320 * HS + x) * 3; o[0] /= 4; o[1] /= 4; o[2] /= 4; }
                     for (int i = 0; i < 8; i++) font_draw(rgb_hi, 320 * HS, 256 * HS, 6 * HS, (5 + i * 9) * HS, diag_text[i], 255, 255, 160, HS);

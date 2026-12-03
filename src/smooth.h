@@ -21,8 +21,10 @@ typedef struct {
 
 typedef struct {
     int valid, frame;        /* frame in which it was drawn (visible from frame+1) */
+    int woff;                /* display window: buffer row = (screen line + woff) mod nrows; -1 = not seen yet */
     int nrows;
     uint32_t dst[SM_MAXROWS], src[SM_MAXROWS];   /* playfield row: destination line address <- source line */
+    uint8_t bg[SM_MAXROWS][160];                 /* the background lines as copied (the store changes later) */
     int nspr;
     SmSprite spr[SM_MAXSPR];
 } SmUpdate;
@@ -42,6 +44,5 @@ int smooth_compose(double phase, int S, uint8_t *out);
    what the game actually drew in memory. Returns number of differing pixels (or -1 if no update). */
 long smooth_selftest(void);
 
-double smooth_phase(double now_frames);
-int smooth_render_hires(double phase, int S, const uint8_t *rgb1x, uint8_t *out_rgb);
+int smooth_render_hires(double now_frames, int S, const uint8_t *rgb1x, uint8_t *out_rgb);   /* now < 0: exact */
 #endif

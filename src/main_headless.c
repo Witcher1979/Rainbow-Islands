@@ -4,6 +4,7 @@
 #include "m68k_rt.h"
 #include "amiga.h"
 #include "smooth.h"
+extern int SM_SHOWN_BUFFER, SM_MIXED_BUFFERS;
 #include <string.h>
 
 static uint8_t *load(const char *p, size_t *n) {
@@ -38,25 +39,39 @@ static const char *rdir; static int r_every = 50, r_from = 0;
 static uint8_t rgb[320 * 256 * 3];
 static long hr_checked, hr_lines, hr_bad;
 static void on_frame(int frame) {
+    if (getenv("RI_HIRES_DUMP") && frame >= atoi(getenv("RI_HIRES_DUMP")) && frame < atoi(getenv("RI_HIRES_DUMP")) + 12) {
+        static uint8_t *hd; if (!hd) hd = malloc(1280 * 1024 * 3);
+        display_render(rgb);
+        for (int k = 0; k < 3; k++) {                  /* three in-between steps per emulated frame */
+            double ph = frame + k / 3.0;
+            smooth_render_hires(ph, 4, rgb, hd);
+            char p[256]; snprintf(p, sizeof p, "/tmp/hd/f%04d_%d.ppm", frame, k);
+            FILE *f = fopen(p, "wb"); fprintf(f, "P6 640 512 255\n");
+            for (int y = 0; y < 512; y++) for (int x = 0; x < 640; x++) fwrite(hd + ((size_t)(y * 2) * 1280 + x * 2) * 3, 1, 3, f);
+            fclose(f);
+            fprintf(stderr, "frame %d step %d phase %.3f shown %d\n", frame, k, ph, SM_SHOWN_BUFFER);
+        }
+    }
     if (getenv("RI_HIRES_TEST")) {            /* compare the interpolated renderer at phase 1 with the real frame */
         static uint8_t *hi; if (!hi) hi = malloc(1280 * 1024 * 3);
         display_render(rgb);
-        int lines = smooth_render_hires(1.0, 4, rgb, hi);
+        int lines = smooth_render_hires(-1.0, 4, rgb, hi);
         extern int SM_SHOWN_BUFFER, SM_MIXED_BUFFERS;
         static long torn; if (lines && SM_MIXED_BUFFERS) torn++;
         if (getenv("RI_TORN_REPORT") && frame == AM.max_frames) fprintf(stderr, "frames where the original display switched buffers part-way down (tear): %ld\n", torn);
-        if (lines && SM_SHOWN_BUFFER == 0 && !SM_MIXED_BUFFERS) {   /* the whole playfield shows the latest buffer */
+        if (lines && SM_SHOWN_BUFFER >= 0 && !SM_MIXED_BUFFERS) {   /* the whole playfield shows the latest buffer */
             hr_checked++; hr_lines += lines; long bad = 0;
             for (int y = 0; y < 256; y++) for (int x = 0; x < 320; x++)
                 bad += memcmp(hi + ((size_t)(y * 4) * 1280 + x * 4) * 3, rgb + ((size_t)y * 320 + x) * 3, 3) != 0;
             if (bad) {
                 hr_bad++;
-                if (getenv("RI_HIRES_DEBUG") && hr_bad <= 6) {
+                if (getenv("RI_HIRES_DEBUG") && hr_bad <= 400) {
                     long memchg = smooth_selftest();              /* compositor vs memory right now */
                     int x0 = 999, x1 = -1, y0 = 999, y1 = -1;
                     for (int y = 0; y < 256; y++) for (int x = 0; x < 320; x++)
                         if (memcmp(hi + ((size_t)(y * 4) * 1280 + x * 4) * 3, rgb + ((size_t)y * 320 + x) * 3, 3)) {
                             if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
+                    fprintf(stderr, "shown %d ", SM_SHOWN_BUFFER);
                     fprintf(stderr, "frame %d: %ld px differ, box x %d-%d y %d-%d; compositor vs memory now: %ld px differ\n",
                             frame, bad, x0, x1, y0, y1, memchg);
                 }

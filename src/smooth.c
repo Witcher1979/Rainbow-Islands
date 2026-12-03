@@ -4,14 +4,16 @@
 #include "m68k_rt.h"
 #include "amiga.h"
 #include <stdlib.h>
+#include <stdio.h>
 #include <string.h>
 
 typedef struct { int con0, con1, w, h; uint32_t a, b, c, d; int amod, bmod, cmod, dmod; uint32_t afwm, alwm; } Blit;
 static Blit cur[2048]; static int ncur;
-static SmUpdate upd[2];          /* [0] latest, [1] previous */
+static uint8_t curline[2048][160];   /* for background line copies: the source line as it was when copied */
+static SmUpdate upd[3];          /* [0] latest, [1] previous, [2] the one before */
 
 void smooth_reset(void) {
-    for (int k = 0; k < 2; k++) { for (int i = 0; i < upd[k].nspr; i++) free(upd[k].spr[i].wr); memset(&upd[k], 0, sizeof upd[k]); }
+    for (int k = 0; k < 3; k++) { for (int i = 0; i < upd[k].nspr; i++) free(upd[k].spr[i].wr); memset(&upd[k], 0, sizeof upd[k]); }
     ncur = 0;
 }
 
@@ -21,6 +23,8 @@ void smooth_blit(int con0, int con1, int w, int h, uint32_t apt, uint32_t bpt, u
     Blit *b = &cur[ncur++];
     b->con0 = con0; b->con1 = con1; b->w = w; b->h = h; b->a = apt; b->b = bpt; b->c = cpt; b->d = dpt;
     b->amod = amod; b->bmod = bmod; b->cmod = cmod; b->dmod = dmod; b->afwm = afwm; b->alwm = alwm;
+    if ((con0 & 0xff) == 0xf0 && w == 40 && h == 2)
+        for (int i = 0; i < 160; i++) curline[ncur - 1][i] = MEM[(apt + (uint32_t)i) & 0x7ffff];
 }
 
 static uint32_t rdw(uint32_t a) { a &= 0x7fffe; return (uint32_t)(MEM[a] << 8 | MEM[a + 1]); }
@@ -112,19 +116,22 @@ static void add_residuals(SmUpdate *u) {
 }
 
 static void finalize(int frame) {
-    SmUpdate u; memset(&u, 0, sizeof u);
+    static SmUpdate u; memset(&u, 0, sizeof u);
+    static int lineidx[SM_MAXROWS];
     u.frame = frame;
     /* background: full-line copies (A->D, 40 words x 2 rows, contiguous 160 bytes) */
     for (int i = 0; i < ncur; i++) {
         Blit *b = &cur[i];
         if ((b->con0 & 0xff) == 0xf0 && (b->con0 & 0x0900) == 0x0900 && b->w == 40 && b->h == 2 && b->dmod == 0 && b->amod == 0 && u.nrows < SM_MAXROWS) {
-            u.dst[u.nrows] = b->d & 0x7fffe; u.src[u.nrows] = b->a & 0x7fffe; u.nrows++;
+            u.dst[u.nrows] = b->d & 0x7fffe; u.src[u.nrows] = b->a & 0x7fffe; lineidx[u.nrows] = i; u.nrows++;
         }
     }
     /* keep rows sorted by destination (they are drawn top to bottom already, this is just a safeguard) */
     for (int i = 1; i < u.nrows; i++) for (int j = i; j > 0 && u.dst[j] < u.dst[j - 1]; j--) {
         uint32_t t = u.dst[j]; u.dst[j] = u.dst[j - 1]; u.dst[j - 1] = t; t = u.src[j]; u.src[j] = u.src[j - 1]; u.src[j - 1] = t;
+        int ti = lineidx[j]; lineidx[j] = lineidx[j - 1]; lineidx[j - 1] = ti;
     }
+    for (int r = 0; r < u.nrows; r++) memcpy(u.bg[r], curline[lineidx[r]], 160);
     /* the playfield rows must be one contiguous block of 160-byte lines for address -> row mapping */
     for (int r = 1; r < u.nrows; r++) if (u.dst[r] != u.dst[0] + 160u * (uint32_t)r) { u.nrows = 0; break; }
     /* sprites: masked cookie-cut blits (minterm $CA, ABCD), one per bitplane, grouped by shared mask */
@@ -150,8 +157,10 @@ static void finalize(int frame) {
         i += n;
     }
     if (u.nrows >= 100) add_residuals(&u);
-    for (int i = 0; i < upd[1].nspr; i++) free(upd[1].spr[i].wr);
+    for (int i = 0; i < upd[2].nspr; i++) free(upd[2].spr[i].wr);
+    upd[2] = upd[1];
     upd[1] = upd[0];
+    u.woff = -1;
     upd[0] = u;
     upd[0].valid = u.nrows >= 100;               /* a full playfield redraw */
 }
@@ -166,12 +175,15 @@ static void refresh_residuals(SmUpdate *u) {
     add_residuals(u);
 }
 void smooth_frame_end(int frame) {
-    if (ncur > 0) { memcpy(last, cur, sizeof(Blit) * (size_t)ncur); nlast = ncur; finalize(frame); }
+    if (ncur > 0) {
+        memcpy(last, cur, sizeof(Blit) * (size_t)ncur); nlast = ncur; finalize(frame);
+        if (upd[1].valid) refresh_residuals(&upd[1]);   /* its buffer was on screen this frame and may have been drawn on */
+    }
     else if (upd[0].valid) refresh_residuals(&upd[0]);
     ncur = 0;
 }
 
-const SmUpdate *smooth_update(int which) { return &upd[which & 1]; }
+const SmUpdate *smooth_update(int which) { return &upd[which < 0 ? 0 : which > 2 ? 2 : which]; }
 
 /* decode one 320-pixel interleaved line (4 planes, 40 bytes each) into colour indices */
 static void decode_line(uint32_t addr, uint8_t *out) {
@@ -182,33 +194,43 @@ static void decode_line(uint32_t addr, uint8_t *out) {
     }
 }
 
-/* scroll between the two updates, in lines (most common source-line difference over matching rows) */
-static int scroll_delta(const SmUpdate *a, const SmUpdate *b) {
-    int votes[65] = {0};
-    for (int r = 0; r < a->nrows && r < b->nrows; r++) {
-        if (a->dst[r] != b->dst[r]) continue;
-        int64_t d = (int64_t)a->src[r] - (int64_t)b->src[r];
-        if (d % 160) continue;
-        d /= 160;
-        if (d >= -32 && d <= 32) votes[d + 32]++;
+static void decode_bytes(const uint8_t *b, uint8_t *out) {
+    for (int x = 0; x < 320; x++) {
+        int v = 0, sh = 7 - (x & 7), o = x >> 3;
+        v = ((b[o] >> sh) & 1) | ((b[40 + o] >> sh) & 1) << 1 | ((b[80 + o] >> sh) & 1) << 2 | ((b[120 + o] >> sh) & 1) << 3;
+        out[x] = (uint8_t)v;
     }
-    int best = 32;
-    for (int i = 0; i < 65; i++) if (votes[i] > votes[best]) best = i;
-    return votes[best] ? best - 32 : 0;
+}
+
+/* scroll between two updates, in lines: the shift d for which a's background row q equals b's row q + d
+   for the most rows (the game scrolls by redrawing its background store, so compare the pictures) */
+static int scroll_delta(const SmUpdate *a, const SmUpdate *b) {
+    static const SmUpdate *ca, *cb; static int cfa = -1, cfb = -1, cres;
+    if (ca == a && cb == b && cfa == a->frame && cfb == b->frame) return cres;
+    int best = 0, bestn = -1;
+    for (int k = 0; k <= 48; k++) {
+        int d = (k & 1) ? -(k + 1) / 2 : k / 2;          /* 0, -1, 1, -2, 2 ... so ties prefer small shifts */
+        int n = 0;
+        for (int q = 0; q < a->nrows; q++) { int qb = q + d; if (qb >= 0 && qb < b->nrows && !memcmp(a->bg[q], b->bg[qb], 160)) n++; }
+        if (n > bestn) { bestn = n; best = d; }
+    }
+    if (bestn < a->nrows / 2) best = 0;                  /* no clear scroll: a scene change */
+    ca = a; cb = b; cfa = a->frame; cfb = b->frame; cres = best;
+    return best;
 }
 
 /* source address for "background row q" of update N (q may lie outside 0..nrows-1 when sliding) */
-static uint32_t bg_row_addr(const SmUpdate *n, const SmUpdate *p, int dy, int q) {
+static const uint8_t *bg_row(const SmUpdate *n, const SmUpdate *p, int dy, int q) {
     if (!p) p = n;
-    if (q >= 0 && q < n->nrows) return n->src[q];
+    if (q >= 0 && q < n->nrows) return n->bg[q];
     int qp = q + dy;                                  /* the same background line in the previous update */
-    if (qp >= 0 && qp < p->nrows) return p->src[qp];
-    if (q < 0) return n->src[0];
-    return n->src[n->nrows - 1];
+    if (qp >= 0 && qp < p->nrows) return p->bg[qp];
+    if (q < 0) return n->bg[0];
+    return n->bg[n->nrows - 1];
 }
 
 static int compose_update(const SmUpdate *n, const SmUpdate *p, double phase, int S, uint8_t *out) {
-    int ok = p && n->valid && p->valid && n->nrows == p->nrows && n->dst[0] == p->dst[0];
+    int ok = p && n->valid && p->valid && n->nrows == p->nrows;
     if (!n->nrows) return 0;
     if (!ok) phase = 1.0;
     if (phase < 0) phase = 0; if (phase > 1) phase = 1;
@@ -218,12 +240,12 @@ static int compose_update(const SmUpdate *n, const SmUpdate *p, double phase, in
     static uint8_t line[320];
     /* background: N's rows shifted back by (1 - phase) * dy lines, at 1/S line precision */
     double shift = (1.0 - phase) * dy;
-    uint32_t cached = 0xffffffffu;
+    const uint8_t *cached = NULL;
     for (int Y = 0; Y < H; Y++) {
         double fq = (double)Y / S - shift;
         int q = (int)(fq >= 0 ? fq : fq - 1);         /* floor */
-        uint32_t addr = bg_row_addr(n, p, dy, q);
-        if (addr != cached) { decode_line(addr, line); cached = addr; }
+        const uint8_t *addr = bg_row(n, p, dy, q);
+        if (addr != cached) { decode_bytes(addr, line); cached = addr; }
         uint8_t *o = out + (size_t)Y * W;
         for (int x = 0; x < 320; x++) { uint8_t v = line[x]; for (int k = 0; k < S; k++) o[x * S + k] = v; }
     }
@@ -298,44 +320,73 @@ long smooth_selftest(void) {
 }
 
 /* phase (0..1) of the in-between picture at continuous game time `now` (frames, fractional) */
-double smooth_phase(double now) {
-    const SmUpdate *n = &upd[0], *p = &upd[1];
-    int interval = n->frame - p->frame;
-    if (!n->valid || !p->valid || interval <= 0 || interval > 6) return 1.0;
-    double ph = (now - (n->frame + 1)) / interval;
-    return ph < 0 ? 0 : ph > 1 ? 1 : ph;
-}
-
-/* Full picture at S x resolution: playfield lines from the interpolating compositor, everything else
-   (score bar, bottom panel, non-game screens) from the normal frame, scaled. out: (320*S) x (256*S) RGB. */
 int SM_SHOWN_BUFFER = -1;      /* which update's buffer the screen shows: 0 latest, 1 previous */
 int SM_MIXED_BUFFERS;          /* 1 if this frame showed both buffers (the copper switched part-way down) */
-int smooth_render_hires(double phase, int S, const uint8_t *rgb1x, uint8_t *out) {
+static int wrapmod(int a, int n) { a %= n; return a < 0 ? a + n : a; }
+
+/* Picture at S x resolution for time `now` (in frames, e.g. AM.frame + fraction), or exact when now < 0.
+   The original shows each update for two frames, starting the frame after it was drawn. We follow the
+   update the screen is actually showing (cur) and move from the one before it (prev) to it while it is
+   on screen, so motion is continuous: every object and the scroll position glide between updates.
+   Scrolling is the display window moving through the buffer; that is interpolated too. */
+int smooth_render_hires(double now, int S, const uint8_t *rgb1x, uint8_t *out) {
     static uint8_t *idx; static size_t idxcap;
-    const SmUpdate *n = &upd[0], *p = &upd[1];
-    int W = 320 * S, have = 0;
-    if (n->valid && n->nrows) {
-        size_t need = (size_t)n->nrows * S * W;
-        if (need > idxcap) { free(idx); idx = malloc(need); idxcap = need; }
-        smooth_compose(phase, S, idx);
-        have = 1;
-    }
-    int used = 0; SM_SHOWN_BUFFER = -1; SM_MIXED_BUFFERS = 0;
+    static int rowof[256];
+    int W = 320 * S;
+    /* 1. which buffer does each screen line show? */
+    int shown = -1, mixed = 0, first = -1;
     for (int y = 0; y < 256; y++) {
-        int r = -1;
+        rowof[y] = -1;
         uint32_t ptr = DISP_LINE_PTR[y];
-        if (have && ptr) {
-            const SmUpdate *bufs[2] = {n, p};
-            for (int k = 0; k < 2 && r < 0; k++) {
-                const SmUpdate *u = bufs[k];
-                if (!u->nrows) continue;
-                if (ptr >= u->dst[0] && ptr < u->dst[0] + 160u * (uint32_t)n->nrows && (ptr - u->dst[0]) % 160 == 0) { r = (int)((ptr - u->dst[0]) / 160); if (SM_SHOWN_BUFFER >= 0 && SM_SHOWN_BUFFER != k) SM_MIXED_BUFFERS = 1; SM_SHOWN_BUFFER = k; }
+        if (!ptr) continue;
+        for (int k = 0; k < 2; k++) {
+            const SmUpdate *u = &upd[k];
+            if (!u->nrows) continue;
+            if (ptr >= u->dst[0] && ptr < u->dst[0] + 160u * (uint32_t)u->nrows && (ptr - u->dst[0]) % 160 == 0) {
+                rowof[y] = (int)((ptr - u->dst[0]) / 160);
+                if (shown >= 0 && shown != k) mixed = 1;
+                shown = k; if (first < 0) first = y;
+                break;
             }
         }
+    }
+    SM_SHOWN_BUFFER = shown; SM_MIXED_BUFFERS = mixed;
+    SmUpdate *cur = shown >= 0 ? &upd[shown] : NULL, *prev = shown >= 0 ? &upd[shown + 1] : NULL;
+    int ok = cur && !mixed && cur->valid && cur->nrows;
+    if (!ok) {              /* not a normal playfield frame (or the original tore): show the frame as it is */
+        for (int y = 0; y < 256 * S; y++) {
+            const uint8_t *src = rgb1x + (size_t)(y / S) * 320 * 3; uint8_t *o = out + (size_t)y * W * 3;
+            for (int x = 0; x < 320; x++) for (int j = 0; j < S; j++) memcpy(o + 3 * (x * S + j), src + 3 * x, 3);
+        }
+        return 0;
+    }
+    int nrows = cur->nrows;
+    cur->woff = wrapmod(rowof[first] - first, nrows);           /* window position for this update */
+    /* 2. how far between prev and cur are we? */
+    double phase = 1.0; int interp = 0, wd = 0;
+    int interval = cur->frame - prev->frame;
+    if (now >= 0 && prev->valid && prev->nrows == nrows && interval > 0 && interval <= 4) {
+        phase = (now - (cur->frame + 1)) / interval;
+        if (phase < 0) phase = 0; if (phase > 1) phase = 1;
+        interp = 1;
+        if (prev->woff >= 0) {
+            wd = wrapmod(cur->woff - prev->woff + nrows / 2, nrows) - nrows / 2;
+            if (wd > 24 || wd < -24) wd = 0;                         /* a jump, not a scroll */
+        }
+    }
+    size_t need = (size_t)nrows * S * W;
+    if (need > idxcap) { free(idx); idx = malloc(need); idxcap = need; }
+    compose_update(cur, interp ? prev : NULL, interp ? phase : 1.0, S, idx);
+    /* 3. screen lines: playfield lines through the (sliding) window, others from the normal frame */
+    int wshift = (int)((1.0 - phase) * wd * S + (wd >= 0 ? 0.5 : -0.5));     /* in sub-lines */
+    int used = 0, HS = nrows * S;
+    for (int y = 0; y < 256; y++) {
+        int r = rowof[y];
         for (int k = 0; k < S; k++) {
             uint8_t *o = out + ((size_t)(y * S + k) * W) * 3;
             if (r >= 0) {
-                const uint8_t *src = idx + ((size_t)(r * S + k) * W);
+                int R = wrapmod(r * S + k - wshift, HS);
+                const uint8_t *src = idx + (size_t)R * W;
                 const uint8_t (*pal)[3] = (const uint8_t (*)[3])DISP_LINE_PAL[y];
                 for (int x = 0; x < W; x++) { const uint8_t *c = pal[src[x] & 31]; o[3 * x] = c[0]; o[3 * x + 1] = c[1]; o[3 * x + 2] = c[2]; }
             } else {
@@ -345,5 +396,5 @@ int smooth_render_hires(double phase, int S, const uint8_t *rgb1x, uint8_t *out)
         }
         if (r >= 0) used++;
     }
-    return used;          /* number of screen lines that were interpolated */
+    return used;          /* number of screen lines drawn by the interpolator */
 }

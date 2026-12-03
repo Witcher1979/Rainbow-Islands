@@ -42,10 +42,11 @@ static uint32_t first_bp[4];      /* analysis: first BPLxPT value written by the
 typedef struct { int line; uint16_t reg, val; } DispW;
 static DispW dw[8192]; static int dw_n = 0;
 static uint16_t dregs[0x200]; static int ddmacon = 0;
+static int lof = 1;                      /* interlace: long/short frame toggle */
 
 static int is_display_reg(int r) {
     return r == 0x08e || r == 0x090 || r == 0x092 || r == 0x094 || r == 0x096 || r == 0x100 || r == 0x102 ||
-           r == 0x104 || r == 0x108 || r == 0x10a || (r >= 0x0e0 && r < 0x0f8) || (r >= 0x180 && r < 0x1c0);
+           r == 0x104 || r == 0x108 || r == 0x10a || (r >= 0x0e0 && r < 0x0f8) || (r >= 0x120 && r < 0x1c0);
 }
 
 void rt_fatal(const char *msg, uint32_t a) {
@@ -203,7 +204,7 @@ static uint32_t creg_read(int r) {
     uint64_t c = CYCLES % FRAME; uint32_t line = (uint32_t)(c / SCAN), hpos = (uint32_t)(c % SCAN);
     switch (r) {
     case 0x002: return (dmacon & 0x07ff) | 0x2000;
-    case 0x004: return (line >> 8) & 1;
+    case 0x004: return ((line >> 8) & 1) | (lof ? 0x8000 : 0);
     case 0x006: return ((line & 0xff) << 8) | ((hpos * 227 / SCAN) & 0xff);
     case 0x00a: return 0;
     case 0x00c: return AM.joy1;
@@ -324,57 +325,126 @@ static void display_consume(void) {
 }
 uint32_t DISP_LINE_PTR[256];            /* plane-0 address fetched for each output line (0 = no bitplanes) */
 uint8_t DISP_LINE_PAL[256][32][3];      /* palette in effect on each output line */
-void display_render(uint8_t *rgb /* 320*256*3 */) {
+/* Display: one picture per frame at hi-res width (640 x 256; a lo-res pixel is two output pixels).
+   Bitplanes (lo-res / hi-res, 1-6 planes, extra-half-brite, dual playfield, fine scroll, modulos),
+   hardware sprites (DMA, attached pairs, playfield priorities). Interlaced screens show the current field. */
+typedef struct { uint32_t pt; int state, vstart, vstop, hstart, attach; uint16_t da, db; int armed; } SprSt;
+static void col12(int c, uint8_t *o) { o[0] = (uint8_t)(((c >> 8) & 15) * 17); o[1] = (uint8_t)(((c >> 4) & 15) * 17); o[2] = (uint8_t)((c & 15) * 17); }
+void display_render(uint8_t *rgb /* 640*256*3 */) {
     display_apply_only();
     int ei = 0;
-    static uint8_t row[64 * 16 + 32];
+    static uint8_t row[2048];            /* hi-res pixel colour index per output column, by bitplane */
+    static uint8_t pfmask[2048];         /* 1 = playfield 1 pixel non-zero, 2 = playfield 2 non-zero */
+    SprSt sp[8]; memset(sp, 0, sizeof sp);
+    for (int i = 0; i < 8; i++) sp[i].state = 0;
     for (int line = 0; line < 313; line++) {
-        while (ei < dw_n && dw[ei].line <= line) { if (dw[ei].reg == 0x096) ddmacon = dw[ei].val; else dregs[dw[ei].reg] = dw[ei].val; ei++; }
+        while (ei < dw_n && dw[ei].line <= line) {
+            int r = dw[ei].reg; uint16_t v = dw[ei].val;
+            if (r == 0x096) ddmacon = v; else dregs[r] = v;
+            if (r >= 0x120 && r < 0x140) { int n = (r - 0x120) >> 2; sp[n].pt = (((uint32_t)dregs[0x120 + n * 4] << 16) | dregs[0x122 + n * 4]) & 0x7fffe; sp[n].state = 1; }
+            if (r >= 0x140 && r < 0x180) {     /* CPU / copper written sprite registers */
+                int n = (r - 0x140) >> 3, k = (r >> 1) & 3;
+                if (k == 0) { sp[n].vstart = (sp[n].vstart & 0x100) | (v >> 8); sp[n].hstart = (sp[n].hstart & 1) | ((v & 0xff) << 1); }
+                else if (k == 1) { sp[n].vstop = (v >> 8) | ((v & 2) << 7); sp[n].vstart = (sp[n].vstart & 0xff) | ((v & 4) << 6); sp[n].hstart = (sp[n].hstart & 0x1fe) | (v & 1); sp[n].attach = (v >> 7) & 1; sp[n].armed = 0; }
+                else if (k == 2) { sp[n].da = v; sp[n].armed = 1; }
+                else sp[n].db = v;
+            }
+            ei++;
+        }
+        /* sprite DMA: control words at the top of the frame and after each sprite, then one data pair per line */
+        int sprdma = (ddmacon & 0x220) == 0x220;
+        for (int n = 0; n < 8 && sprdma; n++) {
+            SprSt *q = &sp[n];
+            if (line < 0x19) continue;
+            if (q->state == 1) {           /* fetch POS/CTL */
+                uint16_t pos = (uint16_t)(MEM[q->pt] << 8 | MEM[q->pt + 1]), ctl = (uint16_t)(MEM[q->pt + 2] << 8 | MEM[q->pt + 3]);
+                q->pt = (q->pt + 4) & 0x7fffe;
+                q->vstart = (pos >> 8) | ((ctl & 4) << 6); q->vstop = (ctl >> 8) | ((ctl & 2) << 7);
+                q->hstart = ((pos & 0xff) << 1) | (ctl & 1); q->attach = (ctl >> 7) & 1;
+                q->state = (pos == 0 && ctl == 0) ? 3 : 2; q->armed = 0;
+            }
+            if (q->state == 2) {
+                if (line >= q->vstart && line < q->vstop) {
+                    q->da = (uint16_t)(MEM[q->pt] << 8 | MEM[q->pt + 1]); q->db = (uint16_t)(MEM[q->pt + 2] << 8 | MEM[q->pt + 3]);
+                    q->pt = (q->pt + 4) & 0x7fffe; q->armed = 1;
+                } else q->armed = 0;
+                if (line + 1 >= q->vstop && line >= q->vstart) q->state = 1;
+            }
+        }
         int diws = dregs[0x08e], diwe = dregs[0x090];
         int vstart = diws >> 8, vstop = (diwe >> 8) | ((diwe & 0x8000) ? 0 : 0x100);
         int hstart = diws & 0xff, hstop = (diwe & 0xff) | 0x100;
-        int con0 = dregs[0x100], nplanes = (con0 >> 12) & 7;
+        int con0 = dregs[0x100], nplanes = (con0 >> 12) & 7, hires = (con0 >> 15) & 1, dual = (con0 >> 10) & 1;
+        if (nplanes > 6) nplanes = 6;
         int active = (ddmacon & 0x300) == 0x300 && vstart <= line && line < vstop && nplanes;
-        int rowlen = 0, first = 0; uint32_t line_fetch = 0;
+        int rowlen = 0; double first = 0; uint32_t line_fetch = 0;
         if (active) {
             line_fetch = (((uint32_t)dregs[0x0e0] << 16) | dregs[0x0e2]) & 0x7fffe;
             int ddfs = dregs[0x092] & 0xfc, ddfe = dregs[0x094] & 0xfc;
-            int diff = ddfe - ddfs, words = (diff >= 0 ? diff / 8 : -((-diff + 7) / 8)) + 1;
-            if (words < 0) words = 0;
-            if (words > 64) words = 64;
-            rowlen = words * 16;
-            memset(row, 0, (size_t)rowlen);
-            uint8_t pf1[64 * 16], pf2[64 * 16];
-            if (con0 & 0x400) { memset(pf1, 0, (size_t)rowlen); memset(pf2, 0, (size_t)rowlen); }
+            int words = hires ? (ddfe - ddfs) / 4 + 2 : (ddfe - ddfs) / 8 + 1;
+            if (words < 0) words = 0; if (words > 64) words = 64;
+            rowlen = words * 16 * (hires ? 1 : 2);          /* in hi-res pixels */
+            memset(row, 0, (size_t)rowlen + 64); memset(pfmask, 0, (size_t)rowlen + 64);
             for (int p = 0; p < nplanes; p++) {
                 int hi = 0x0e0 + 4 * p;
                 uint32_t ptr = (((uint32_t)dregs[hi] << 16) | dregs[hi + 2]) & 0x7fffe;
-                int delay = (dregs[0x102] >> ((p % 2 == 0) ? 0 : 4)) & 15;
-                for (int x = 0; x < rowlen; x++) {
-                    int sxp = x - delay; int bit = 0;
-                    if (sxp >= 0) { uint32_t ad = ptr + (uint32_t)(sxp >> 3); uint8_t by = MEM[ad & CHIP_MASK]; bit = (by >> (7 - (sxp & 7))) & 1; }
-                    if (con0 & 0x400) { if (p % 2 == 0) pf1[x] |= (uint8_t)(bit << (p / 2)); else pf2[x] |= (uint8_t)(bit << (p / 2)); }
-                    else row[x] |= (uint8_t)(bit << p);
+                int delay = (dregs[0x102] >> ((p % 2 == 0) ? 0 : 4)) & 15;     /* lo-res pixels */
+                int bits = words * 16;
+                for (int b = 0; b < bits; b++) {
+                    uint8_t by = MEM[(ptr + (uint32_t)(b >> 3)) & CHIP_MASK];
+                    if (!((by >> (7 - (b & 7))) & 1)) continue;
+                    int x0 = hires ? b + delay * 2 : (b + delay) * 2, w = hires ? 1 : 2;
+                    for (int k = 0; k < w; k++) { int x = x0 + k; if (x < rowlen + 64) { row[x] |= (uint8_t)(1 << p); pfmask[x] |= (uint8_t)(dual ? ((p & 1) ? 2 : 1) : 1); } }
                 }
-                int mod = dregs[(p % 2 == 0) ? 0x108 : 0x10a]; mod = (int16_t)(uint16_t)mod;
+                int mod = (int16_t)dregs[(p % 2 == 0) ? 0x108 : 0x10a];
                 ptr = (ptr + (uint32_t)(words * 2) + (uint32_t)mod) & 0x7fffe;
                 dregs[hi] = (uint16_t)(ptr >> 16); dregs[hi + 2] = (uint16_t)(ptr & 0xffff);
             }
-            if (con0 & 0x400) {
-                int pf2pri = dregs[0x104] & 0x40;
-                for (int x = 0; x < rowlen; x++) row[x] = (pf2[x] && (!pf1[x] || pf2pri)) ? (uint8_t)(pf2[x] + 8) : pf1[x];
-            }
-            first = ddfs * 2 + 17;
+            first = hires ? ddfs * 2 + 9 : ddfs * 2 + 17;              /* lo-res coordinate of the first fetched pixel */
         }
-        if (getenv("RI_DISPDBG") && (line == 0x40 || line == 0x80 || line == 0xc0 || line == 0x110)) fprintf(stderr, "f%d line %x con0 %04x con1 %04x con2 %04x diw %04x-%04x ddf %04x-%04x mod %d/%d dma %04x spr0 %08x\n", AM.frame, line, dregs[0x100], dregs[0x102], dregs[0x104], dregs[0x08e], dregs[0x090], dregs[0x092], dregs[0x094], (int16_t)dregs[0x108], (int16_t)dregs[0x10a], ddmacon, (uint32_t)dregs[0x120] << 16 | dregs[0x122]);
         if (line >= 0x2c && line < 0x2c + 256) {
-            int y = line - 0x2c; uint8_t (*cols)[3] = DISP_LINE_PAL[y];
-            for (int i = 0; i < 32; i++) { int c = dregs[0x180 + 2 * i]; cols[i][0] = (uint8_t)(((c >> 8) & 15) * 17); cols[i][1] = (uint8_t)(((c >> 4) & 15) * 17); cols[i][2] = (uint8_t)((c & 15) * 17); }
+            int y = line - 0x2c;
+            uint8_t pal[64][3];
+            for (int i = 0; i < 32; i++) col12(dregs[0x180 + 2 * i], pal[i]);
+            for (int i = 0; i < 32; i++) for (int c = 0; c < 3; c++) pal[32 + i][c] = (uint8_t)(pal[i][c] / 2);   /* extra half-brite */
+            uint8_t (*cols)[3] = DISP_LINE_PAL[y]; memcpy(cols, pal, 32 * 3);
             DISP_LINE_PTR[y] = line_fetch;
-            for (int x = 0; x < 320; x++) {
-                int xs = x + 0x81, src = xs - first, ci = 0;
-                if (rowlen && src >= 0 && src < rowlen && xs >= hstart && xs < hstop) ci = row[src] & 31;
-                uint8_t *o = rgb + (y * 320 + x) * 3; o[0] = cols[ci][0]; o[1] = cols[ci][1]; o[2] = cols[ci][2];
+            int con2 = dregs[0x104], pf1p = con2 & 7, pf2p = (con2 >> 3) & 7, pf2pri = con2 & 0x40;
+            for (int x = 0; x < 640; x++) {
+                double xs = 0x81 + x * 0.5;                           /* lo-res coordinate of this output pixel */
+                int ci = 0, pm = 0;
+                int src = (int)((xs - first) * 2);
+                if (rowlen && src >= 0 && src < rowlen && xs >= hstart && xs < hstop) {
+                    uint8_t v = row[src]; pm = pfmask[src];
+                    if (dual) {
+                        int p1 = (v & 1) | ((v >> 1) & 2) | ((v >> 2) & 4), p2 = ((v >> 1) & 1) | ((v >> 2) & 2) | ((v >> 3) & 4);
+                        if (p2 && (!p1 || pf2pri)) ci = p2 + 8; else ci = p1;
+                        pm = (p1 ? 1 : 0) | (p2 ? 2 : 0);
+                    } else ci = nplanes == 6 ? (v & 63) : (v & 31);
+                }
+                /* sprites (lo-res pixels; pairs 0/1 .. 6/7, lower numbers in front) */
+                int sc = -1;
+                if (xs >= hstart && xs < hstop)
+                for (int n = 0; n < 8 && sc < 0; n += 2) {
+                    int pair = n >> 1, val = 0;
+                    for (int k = 0; k < 2; k++) {
+                        SprSt *q = &sp[n + k]; if (!q->armed) continue;
+                        int dx = (int)xs - (q->hstart + 1); if (dx < 0 || dx > 15) continue;
+                        int bit = 15 - dx, v2 = ((q->da >> bit) & 1) | (((q->db >> bit) & 1) << 1);
+                        if (sp[n + 1].attach) val |= v2 << (2 * k);
+                        else if (v2 && !val) val = v2 | (k << 4);
+                    }
+                    if (sp[n + 1].attach) { if (val) sc = 16 + val; }
+                    else if (val & 3) sc = 16 + pair * 4 + (val & 3);
+                    if (sc >= 0) {           /* behind the playfield? */
+                        int behind = 0;
+                        if (dual) { if ((pm & 1) && pair >= pf1p) behind = 1; if ((pm & 2) && pair >= pf2p) behind = 1; }
+                        else if (pm && pair >= pf2p) behind = 1;
+                        if (behind) sc = -2;
+                    }
+                }
+                if (sc >= 0) ci = sc;
+                uint8_t *o = rgb + ((size_t)y * 640 + x) * 3; o[0] = pal[ci][0]; o[1] = pal[ci][1]; o[2] = pal[ci][2];
             }
         }
     }
@@ -471,6 +541,7 @@ static int ipl(void) {
     return 1;
 }
 static void vblank(void) {
+    lof = (custom[0x100 >> 1] & 4) ? !lof : 1;
     if (AM.smooth_capture) {
         smooth_frame_end(AM.frame);
         if (AM.smooth_selftest && smooth_update(0)->frame == AM.frame && smooth_update(0)->nrows) {
@@ -512,6 +583,7 @@ int rt_end_batch(void) {
     copper_run();
     int lvl = ipl();
     if (lvl && (lvl > IPL || lvl == 7)) {
+        if (getenv("RI_IRQLOG")) { uint32_t vec = rd32((uint32_t)(24 + lvl) * 4); static int n; if (vec < 0x400 && n++ < 10) fprintf(stderr, "IRQ level %d -> vector %06x (intena %04x intreq %04x) frame %d pc %06x\n", lvl, vec, intena, intreq, AM.frame, PC); }
         STOPPED = 0; exception(24 + lvl, PC); IPL = lvl; changed = 1;
     }
     if (AM.frame >= AM.max_frames) return 2;

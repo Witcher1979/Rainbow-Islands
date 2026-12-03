@@ -179,7 +179,15 @@ void whd_resload(uint32_t off) {
         int dn = (int)D[2]; uint32_t o = D[0], l = D[1], dst = A[0];
         if (dn < 1 || dn > 3 || !disks[dn] || o + l > disk_len[dn]) { fprintf(stderr, "whdload: bad disk load disk %d off %x len %x\n", dn, o, l); D[0] = 0; D[1] = 1; break; }
         memcpy(MEM + dst, disks[dn] + o, l); D[0] = 0xffffffff; D[1] = 0; break; }
-    case 0x18: { uint32_t want = m_rl(A[0] + 4), ok = m_rl(A[0]) == 0x41544e21; D[0] = do_decrunch(A[0], A[1]); if (getenv("WHD_LOG") && ok) fprintf(stderr, "  decrunch -> %x (expected %x)\n", D[0], want); break; }
+    case 0x18: if (A[0] != A[1] && m_rl(A[0]) == 0x41544e21) {
+            /* WHDLoad leaves the packed source intact when unpacking elsewhere (games rely on this) */
+            uint32_t src = A[0], dst = A[1], n = m_rl(src + 8) + 64, out = m_rl(src + 4);
+            static uint8_t keep[0x100000]; if (n > sizeof keep) n = sizeof keep;
+            memcpy(keep, MEM + src, n);
+            uint32_t got = do_decrunch(src, dst);
+            for (uint32_t i = 0; i < n; i++) { uint32_t a = src + i; if (a < dst || a >= dst + out) MEM[a] = keep[i]; }
+            D[0] = got; break;
+        } else { uint32_t want = m_rl(A[0] + 4), ok = m_rl(A[0]) == 0x41544e21; D[0] = do_decrunch(A[0], A[1]); if (getenv("WHD_LOG") && ok) fprintf(stderr, "  decrunch -> %x (expected %x)\n", D[0], want); break; }
     case 0x30: D[0] = crc16(A[0], D[0]); break;                       /* CRC16(d0 len, a0 addr) */
     case 0x34: {                                                     /* Control(a0 tags) */
         for (uint32_t t = A[0];; t += 8) {
@@ -208,7 +216,7 @@ int whd_boot(const uint8_t *slave_file, size_t len) {
     m_wl(WHD_SLAVE + 0x20, WHD_EXPMEM);                               /* ws_ExpMem: where expansion memory is */
     for (uint32_t o = 0; o < 0x100; o += 2) m_ww(WHD_RESLOAD + o, 0x4e75);
     uint32_t loader = m_rw(WHD_SLAVE + 24);
-    PC = WHD_SLAVE + loader; A[0] = WHD_RESLOAD; SF = 1; IPL = 7;
+    PC = WHD_SLAVE + loader; A[0] = WHD_RESLOAD; SF = 1; IPL = 0;   /* like WHDLoad: SR=$2000, interrupts off in INTENA */
     A[7] = SSP = WHD_SLAVE - 0x100; USP = 0x7f000;
     WHD_ABORTED = 0;
     return 1;

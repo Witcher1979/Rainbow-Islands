@@ -41,9 +41,10 @@ static void wav_header(FILE *f, uint32_t frames) {
     fwrite(&align, 2, 1, f); fwrite(&bits, 2, 1, f); fwrite("data", 1, 4, f); fwrite(&data, 4, 1, f);
 }
 static const char *rdir; static int r_every = 50, r_from = 0;
-static uint8_t rgb[320 * 256 * 3];
+static uint8_t rgb[640 * 256 * 3];
 static long hr_checked, hr_lines, hr_bad;
 static void on_frame(int frame) {
+    if (getenv("RI_A7LOG") && (frame % 100 == 0 || frame >= atoi(getenv("RI_A7LOG")))) fprintf(stderr, "frame %d a7 %06x sf %d usp %06x ssp %06x pc %06x\n", frame, A[7], SF, USP, SSP, PC);
     if (getenv("RI_LINEPTR") && frame == atoi(getenv("RI_LINEPTR"))) {
         display_render(rgb);
         for (int y = 190; y < 230; y += 2) fprintf(stderr, "line %d ptr %x\n", y, DISP_LINE_PTR[y]);
@@ -100,7 +101,7 @@ static void on_frame(int frame) {
     if (rdir && frame >= r_from && frame % r_every == 0) {
         display_render(rgb);
         char p[512]; snprintf(p, sizeof p, "%s/frame_%05d.ppm", rdir, frame);
-        FILE *f = fopen(p, "wb"); fprintf(f, "P6\n320 256\n255\n"); fwrite(rgb, 1, sizeof rgb, f); fclose(f);
+        FILE *f = fopen(p, "wb"); fprintf(f, "P6\n640 256\n255\n"); fwrite(rgb, 1, sizeof rgb, f); fclose(f);
     } else display_skip();
 }
 

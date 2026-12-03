@@ -65,7 +65,7 @@ static int cia_tick(CIA *c, int64_t e) {
         if (v < 0) {
             c->icr |= t ? 2 : 1; fired = 1;
             if (cr & 8) { if (t) c->crb &= ~1; else c->cra &= ~1; v = latch; }
-            else v = latch + pymod(v, latch + 1);
+            else v = pymod(v, latch + 1);              /* continuous mode: reload from the latch and keep counting */
         }
         *tv = v;
     }

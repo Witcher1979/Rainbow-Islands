@@ -1,0 +1,21 @@
+#ifndef RI_PLATFORM_H
+#define RI_PLATFORM_H
+#include <stdio.h>
+#include <stddef.h>
+
+/* All paths are UTF-8. On Windows these use the wide-character APIs, so user folders with
+   non-ASCII names work. */
+FILE *ri_fopen(const char *path, const char *mode);
+int   ri_mkdir(const char *path);              /* 0 = created or already exists */
+int   ri_rename(const char *from, const char *to);
+int   ri_remove(const char *path);
+int   ri_exists(const char *path);
+
+/* Native "open file" dialog for a .lha. Returns 1 and fills out (UTF-8) if the user picked a file.
+   Returns 0 on cancel or where no native dialog exists (drag-and-drop / command line are used instead). */
+int   ri_pick_lha(char *out, size_t n);
+
+/* Base folder for installed data, settings and saves (ends with a separator). Set once at start-up. */
+extern char RI_BASE[1024];
+void  ri_path(char *out, size_t n, const char *rel);   /* RI_BASE + rel */
+#endif

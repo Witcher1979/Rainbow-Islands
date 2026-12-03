@@ -1,0 +1,63 @@
+# Builds RainbowIslands.exe on GitHub's Windows machines - no compiler needed on your PC.
+# Push this project to a GitHub repository; the exe appears under Actions -> the latest run -> Artifacts.
+# Pushing a tag such as v1.0 also attaches a zip to a GitHub Release.
+# The exe contains no game data: it installs the game from the player's own WHDLoad archive on first run.
+name: Build Windows exe
+
+on:
+  push:
+    branches: ["**"]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download SDL2 (official development package for Visual C++)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $ok = $false
+          foreach ($v in @("2.32.10", "2.32.8")) {
+            try {
+              Invoke-WebRequest "https://github.com/libsdl-org/SDL/releases/download/release-$v/SDL2-devel-$v-VC.zip" -OutFile sdl2.zip
+              Expand-Archive sdl2.zip -DestinationPath sdl2 -Force
+              "SDL2_DIR=$PWD\sdl2\SDL2-$v\cmake" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+              $ok = $true; break
+            } catch { Write-Host "SDL2 $v not available: $_" }
+          }
+          if (-not $ok) { throw "could not download SDL2" }
+
+      - name: Configure
+        shell: pwsh
+        run: cmake -S . -B out -A x64 -DSDL2_DIR="$env:SDL2_DIR"
+
+      - name: Build
+        run: cmake --build out --config Release
+
+      - name: Package
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item out\Release\RainbowIslands.exe dist\
+          Copy-Item out\Release\SDL2.dll dist\
+          Copy-Item README.md dist\
+          Compress-Archive -Path dist\* -DestinationPath RainbowIslands-windows-x64.zip -Force
+
+      - name: Upload exe
+        uses: actions/upload-artifact@v4
+        with:
+          name: RainbowIslands-windows-x64
+          path: dist
+
+      - name: Attach to release (tags only)
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: RainbowIslands-windows-x64.zip

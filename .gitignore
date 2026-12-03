@@ -1,0 +1,11 @@
+# game data and anything generated from it stays on your own machine
+data/
+build/
+out*/
+saves/
+ri_settings.txt
+*.lha
+*.adf
+Disk.1
+*.sav
+__pycache__/

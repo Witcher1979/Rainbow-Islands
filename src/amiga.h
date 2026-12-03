@@ -1,0 +1,30 @@
+#ifndef AMIGA_H
+#define AMIGA_H
+#include <stdint.h>
+#include <stddef.h>
+#include <stdio.h>
+
+typedef struct {
+    int frame, max_frames;
+    int fire, joy1;
+    int kbq[4096], kb_n, kb_i;
+    int opt_blit, opt_display;
+    void (*on_frame)(int frame);   /* called at vblank when display is enabled: render or display_skip() */
+    void (*on_input)(int frame);   /* called after vblank: set fire/joy1/kbq */
+    uint64_t blits, blit_words; int line_blits;
+    FILE *blitlog;                               /* optional: one line per blit (analysis) */
+    FILE *displog;                               /* optional: bitplane pointers per frame (analysis) */
+    int opt_audio, audio_hz, audio_n;            /* audio_n = samples per frame (hz / 50) */
+    int16_t audio[2 * 2048];
+    void (*on_audio)(const int16_t *lr, int n); /* called once per frame with that frame's audio */
+} AmigaState;
+
+extern AmigaState AM;
+void amiga_init(const uint8_t *img, size_t img_len, const uint8_t *disk, size_t disk_len);
+void display_render(uint8_t *rgb);   /* 320x256x3 */
+void display_skip(void);
+void audio_render(int16_t *out, int n, int hz);
+size_t amiga_state_save(uint8_t **out);          /* malloc'd snapshot; call only between frames */
+int amiga_state_load(const uint8_t *data, size_t n);  /* 1 = ok */
+int amiga_island(void);
+#endif

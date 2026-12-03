@@ -1,0 +1,27 @@
+#ifndef RI_MENU_H
+#define RI_MENU_H
+#include <stdint.h>
+
+typedef struct {
+    int fullscreen;      /* 0 window, 1 fullscreen */
+    int res_w, res_h;    /* 0,0 = desktop size (fullscreen) / default window size */
+    int aspect;          /* 0 original 4:3, 1 stretch to fill, 2 integer scale (sharp, square pixels) */
+    int smooth;          /* 0 sharp (nearest), 1 smooth (linear) */
+    int jump_button;     /* 0 up = jump (Amiga), 1 jump button */
+    int sound;           /* 1 on */
+    int lives;           /* 1 infinite lives */
+    int widescreen;      /* reserved: extended playfield (not available yet) */
+    int fps;             /* index into FPS_CHOICES: 0 = 50 Hz original ... last = match monitor */
+    int motion;          /* 0 = off (show latest game frame), 1 = frame blend between game frames */
+} Settings;
+
+#define FPS_COUNT 7
+extern const int FPS_CHOICES[FPS_COUNT];   /* 50, 60, 100, 120, 140, 144, 0 (= match monitor) */
+void settings_default(Settings *s);
+void settings_load(Settings *s, const char *path);
+void settings_save(const Settings *s, const char *path);
+
+/* text rendering into an RGB24 buffer (own 5x7 font) */
+void font_draw(uint8_t *rgb, int bw, int bh, int x, int y, const char *txt, uint8_t r, uint8_t g, uint8_t b, int scale);
+int  font_width(const char *txt, int scale);
+#endif

@@ -23,12 +23,15 @@
 #include "saves.h"
 #include "platform.h"
 #include "install.h"
+#include "smooth.h"
 #include <time.h>
 #include <string.h>
 
 static char SETTINGS_FILE[1100];
 
 static uint8_t rgb[320 * 256 * 3], rgb_prev[320 * 256 * 3], rgb_out[320 * 256 * 3], rgb_diag[320 * 256 * 3];
+#define HS 4                                  /* interpolated picture: 4x the original resolution */
+static uint8_t rgb_hi[320 * HS * 256 * HS * 3];
 /* diagnostics (Home key toggles the overlay; figures are also written to ri_log.txt once a second) */
 static int diag_on; static FILE *diag_log; static int diag_lines;
 static char diag_text[8][64];
@@ -175,7 +178,7 @@ static void menu_value(const Settings *s, int item, char *out, size_t n) {
         if (FPS_CHOICES[s->fps]) snprintf(out, n, "%d FPS%s", FPS_CHOICES[s->fps], s->fps == 0 ? " (ORIGINAL)" : "");
         else snprintf(out, n, "MATCH MONITOR");
         break;
-    case M_MOTION: snprintf(out, n, "%s", s->fps == 0 ? "-" : s->motion ? "FRAME BLEND" : "OFF"); break;
+    case M_MOTION: snprintf(out, n, "%s", s->motion == 2 ? "INTERPOLATE" : s->motion == 1 ? "FRAME BLEND" : "OFF"); break;
     case M_WIDE: snprintf(out, n, "COMING SOON"); break;
     case M_JUMP: snprintf(out, n, "%s", s->jump_button ? "JUMP BUTTON (B / X)" : "UP = JUMP (AMIGA)"); break;
     case M_SOUND: snprintf(out, n, "%s", s->sound ? "ON" : "OFF"); break;
@@ -188,7 +191,7 @@ static const char *LABELS[M_COUNT] = {"DISPLAY", "RESOLUTION", "PICTURE", "FILTE
 static const char *HELP[M_COUNT] = {
     "WINDOWED OR FULLSCREEN", "SCREEN OR WINDOW SIZE", "HOW THE 4:3 PICTURE FILLS THE SCREEN",
     "SHARP PIXELS OR SMOOTH SCALING", "GAME RUNS AT 50 HZ. MATCH MONITOR IS SMOOTHEST; 50 IN FULLSCREEN USES A 50 HZ MODE",
-    "BLEND BETWEEN GAME FRAMES AT HIGH REFRESH (FULL INTERPOLATION LATER)", "SHOWS MORE OF THE LEVEL - NOT AVAILABLE YET",
+    "INTERPOLATE DRAWS IN-BETWEEN POSITIONS (4X DETAIL); BLEND CROSS-FADES", "SHOWS MORE OF THE LEVEL - NOT AVAILABLE YET",
     "UP JUMPS AS ON THE AMIGA, OR USE A JUMP BUTTON", "", "", "PRESS ENTER OR A TO PLAY", ""};
 
 static void menu_draw(const Settings *s, int sel) {
@@ -234,7 +237,7 @@ static void menu_change(Settings *s, int item, int dir) {
     case M_ASPECT: s->aspect = (s->aspect + 3 + dir) % 3; break;
     case M_FILTER: s->smooth = !s->smooth; break;
     case M_FPS: s->fps = (s->fps + FPS_COUNT + dir) % FPS_COUNT; break;
-    case M_MOTION: s->motion = !s->motion; break;
+    case M_MOTION: s->motion = (s->motion + 3 + dir) % 3; break;
     case M_JUMP: s->jump_button = !s->jump_button; break;
     case M_SOUND: s->sound = !s->sound; break;
     case M_LIVES: s->lives = !s->lives; break;
@@ -648,12 +651,15 @@ int main(int argc, char **argv) {
         /* ---- apply settings ---- */
         apply_window(win, &S);
         SDL_SetHint("SDL_RENDER_SCALE_QUALITY", S.smooth ? "1" : "0");
-        SDL_Texture *tex = SDL_CreateTexture(ren, SDL_PIXELFORMAT_RGB24, SDL_TEXTUREACCESS_STREAMING, 320, 256);
+        int interp = S.motion == 2;
+        SDL_Texture *tex = SDL_CreateTexture(ren, SDL_PIXELFORMAT_RGB24, SDL_TEXTUREACCESS_STREAMING,
+                                             interp ? 320 * HS : 320, interp ? 256 * HS : 256);
         int jump_button = S.jump_button, fullscreen = S.fullscreen;
         SDL_SetWindowTitle(win, jump_button ? "Rainbow Islands  [jump: button]" : "Rainbow Islands  [jump: up]");
         OPT_LIVES = S.lives;
         memset(&AM, 0, sizeof AM);
         AM.opt_blit = 1; AM.opt_display = 1; AM.on_frame = on_frame; AM.on_input = on_input;
+        AM.smooth_capture = interp;
         adev = 0;
         if (S.sound) {
             SDL_AudioSpec want, have; memset(&want, 0, sizeof want);
@@ -678,7 +684,7 @@ int main(int argc, char **argv) {
         int hz = FPS_CHOICES[S.fps] ? FPS_CHOICES[S.fps] : mon_hz;
         int vsync = hz >= mon_hz - 1 && hz <= mon_hz + 1;            /* let the display pace us when rates match */
         SDL_RenderSetVSync(ren, vsync);
-        int blend = S.motion && hz != 50;
+        int blend = S.motion == 1 && hz != 50;
         uint64_t freq = SDL_GetPerformanceFrequency(), t_last = SDL_GetPerformanceCounter(), t_present = t_last;
         const uint64_t game_ticks = freq / 50, present_ticks = freq / (uint64_t)hz;
         uint64_t acc = 0;
@@ -791,13 +797,23 @@ int main(int argc, char **argv) {
                 for (int i = 0; i < (int)sizeof rgb; i++) rgb_out[i] = (uint8_t)((rgb_prev[i] * (256 - w) + rgb[i] * w) >> 8);
                 show = rgb_out;
             }
-            if (diag_on) {                                         /* overlay: dark box + figures */
+            int show_w = 320, show_h = 256;
+            if (interp) {                                          /* in-between picture at 4x detail */
+                double ph = smooth_phase((double)AM.frame + (paused ? 1.0 : t));
+                smooth_render_hires(ph, HS, rgb, rgb_hi);
+                if (diag_on) {
+                    for (int y = 2 * HS; y < (2 + 8 * 9 + 4) * HS; y++) for (int x = 2 * HS; x < 318 * HS; x++) { uint8_t *o = rgb_hi + ((size_t)y * 320 * HS + x) * 3; o[0] /= 4; o[1] /= 4; o[2] /= 4; }
+                    for (int i = 0; i < 8; i++) font_draw(rgb_hi, 320 * HS, 256 * HS, 6 * HS, (5 + i * 9) * HS, diag_text[i], 255, 255, 160, HS);
+                }
+                show = rgb_hi; show_w = 320 * HS; show_h = 256 * HS;
+            } else if (diag_on) {                                  /* overlay: dark box + figures */
                 memcpy(rgb_diag, show, sizeof rgb_diag);
                 for (int y = 2; y < 2 + 8 * 9 + 4; y++) for (int x = 2; x < 318; x++) { uint8_t *o = rgb_diag + (y * 320 + x) * 3; o[0] /= 4; o[1] /= 4; o[2] /= 4; }
                 for (int i = 0; i < 8; i++) font_draw(rgb_diag, 320, 256, 6, 5 + i * 9, diag_text[i], 255, 255, 160, 1);
                 show = rgb_diag;
             }
-            SDL_UpdateTexture(tex, NULL, show, 320 * 3);
+            (void)show_h;
+            SDL_UpdateTexture(tex, NULL, show, show_w * 3);
             SDL_SetRenderDrawColor(ren, 0, 0, 0, 255);
             SDL_RenderClear(ren);
             SDL_Rect dst = game_rect(ren, S.aspect);

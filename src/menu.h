@@ -12,7 +12,7 @@ typedef struct {
     int lives;           /* 1 infinite lives */
     int widescreen;      /* reserved: extended playfield (not available yet) */
     int fps;             /* index into FPS_CHOICES: 0 = 50 Hz original ... last = match monitor */
-    int motion;          /* 0 = off (show latest game frame), 1 = frame blend between game frames */
+    int motion;          /* 0 = off, 1 = frame blend, 2 = interpolate (in-between positions at 4x detail) */
 } Settings;
 
 #define FPS_COUNT 7

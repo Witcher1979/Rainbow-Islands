@@ -1,0 +1,349 @@
+/* Motion interpolation: capture the game's per-update draw calls and recompose the playfield in between
+   updates (see smooth.h). */
+#include "smooth.h"
+#include "m68k_rt.h"
+#include "amiga.h"
+#include <stdlib.h>
+#include <string.h>
+
+typedef struct { int con0, con1, w, h; uint32_t a, b, c, d; int amod, bmod, cmod, dmod; uint32_t afwm, alwm; } Blit;
+static Blit cur[2048]; static int ncur;
+static SmUpdate upd[2];          /* [0] latest, [1] previous */
+
+void smooth_reset(void) {
+    for (int k = 0; k < 2; k++) { for (int i = 0; i < upd[k].nspr; i++) free(upd[k].spr[i].wr); memset(&upd[k], 0, sizeof upd[k]); }
+    ncur = 0;
+}
+
+void smooth_blit(int con0, int con1, int w, int h, uint32_t apt, uint32_t bpt, uint32_t cpt, uint32_t dpt,
+                 int amod, int bmod, int cmod, int dmod, uint32_t afwm, uint32_t alwm) {
+    if (ncur >= 2048) return;
+    Blit *b = &cur[ncur++];
+    b->con0 = con0; b->con1 = con1; b->w = w; b->h = h; b->a = apt; b->b = bpt; b->c = cpt; b->d = dpt;
+    b->amod = amod; b->bmod = bmod; b->cmod = cmod; b->dmod = dmod; b->afwm = afwm; b->alwm = alwm;
+}
+
+static uint32_t rdw(uint32_t a) { a &= 0x7fffe; return (uint32_t)(MEM[a] << 8 | MEM[a + 1]); }
+
+/* row index (into u->dst) and byte offset for a destination address, or -1 */
+static int __attribute__((unused)) locate(const SmUpdate *u, uint32_t d, int *xbyte) {
+    if (!u->nrows) return -1;
+    int64_t off = (int64_t)d - (int64_t)u->dst[0];
+    if (off >= 0) {
+        int r = (int)(off / 160);
+        if (r < u->nrows && u->dst[r] <= d && d < u->dst[r] + 40) { *xbyte = (int)(d - u->dst[r]); return r; }
+    }
+    for (int r = 0; r < u->nrows; r++) if (u->dst[r] <= d && d < u->dst[r] + 40) { *xbyte = (int)(d - u->dst[r]); return r; }
+    return -1;
+}
+
+/* simulate one cookie-cut plane blit (ascending mode, as the game uses) and record every masked pixel it writes,
+   at its real position: row / bitplane / x derived from the destination address (so edge wrap is exact) */
+static void plane_writes(const Blit *b, uint32_t base, int nrows, SmWrite **wr, int *n, int *cap,
+                         int ux0, int uy0, int *bx0, int *by0, int *bx1, int *by1) {
+    int ash = b->con0 >> 12, bsh = b->con1 >> 12;
+    uint32_t apt = b->a & 0x7fffe, bpt = b->b & 0x7fffe, dpt = b->d & 0x7fffe, preva = 0, prevb = 0;
+    for (int y = 0; y < b->h; y++) {
+        for (int x = 0; x < b->w; x++) {
+            uint32_t a = rdw(apt), bn = rdw(bpt); apt += 2; bpt += 2;
+            if (x == 0) a &= b->afwm;
+            if (x == b->w - 1) a &= b->alwm;
+            uint32_t av = (((preva << 16) | a) >> ash) & 0xffff, bv = (((prevb << 16) | bn) >> bsh) & 0xffff;
+            preva = a; prevb = bn;
+            if (av) {
+                int64_t off = (int64_t)(dpt + 2u * (uint32_t)x) - (int64_t)base;     /* byte offset into the playfield */
+                for (int i = 0; i < 16; i++) {
+                    if (!((av >> (15 - i)) & 1)) continue;
+                    int64_t bitpos = off * 8 + i;
+                    if (bitpos < 0) continue;
+                    int row = (int)(bitpos / 1280), rem = (int)(bitpos % 1280);
+                    if (row >= nrows) continue;
+                    if (*n >= *cap) { *cap = *cap ? *cap * 2 : 1024; *wr = realloc(*wr, sizeof(SmWrite) * (size_t)*cap); }
+                    SmWrite *w = &(*wr)[(*n)++];
+                    w->row = (int16_t)row; w->plane = (uint8_t)(rem / 320); w->x = (int16_t)(rem % 320);
+                    w->bit = (uint8_t)((bv >> (15 - i)) & 1);
+                    int ux = ux0 + x * 16 + i, uy = uy0 + y;                   /* unwrapped position for geometry */
+                    if (ux < *bx0) *bx0 = ux; if (ux > *bx1) *bx1 = ux; if (uy < *by0) *by0 = uy; if (uy > *by1) *by1 = uy;
+                }
+            }
+        }
+        apt = (apt + (uint32_t)b->amod) & 0x7fffe; bpt = (bpt + (uint32_t)b->bmod) & 0x7fffe;
+        dpt = (dpt + 2u * (uint32_t)b->w + (uint32_t)b->dmod) & 0x7fffe;
+    }
+}
+
+static int compose_update(const SmUpdate *n, const SmUpdate *p, double phase, int S, uint8_t *out);
+static void decode_line(uint32_t addr, uint8_t *out);
+long SM_RESIDUAL_PIXELS, SM_RESIDUAL_OBJECTS;
+
+/* Pixels the CPU drew directly (not via the blitter): compare our rebuild with memory and turn each connected
+   group of unexplained pixels into an extra object with exact values, so it is reproduced and can be moved too. */
+static void add_residuals(SmUpdate *u) {
+    if (!u->nrows || u->nspr >= SM_MAXSPR) return;
+    int R = u->nrows;
+    uint8_t *img = malloc((size_t)R * 320), *mem = malloc((size_t)R * 320), *seen = calloc((size_t)R * 320, 1);
+    compose_update(u, NULL, 1.0, 1, img);
+    for (int r = 0; r < R; r++) decode_line(u->dst[r], mem + r * 320);
+    int *stack = malloc(sizeof(int) * (size_t)R * 320);
+    for (int i0 = 0; i0 < R * 320 && u->nspr < SM_MAXSPR; i0++) {
+        if (seen[i0] || img[i0] == mem[i0]) continue;
+        SmSprite s; memset(&s, 0, sizeof s); int cap = 0, sp = 0;
+        int x0 = 1 << 20, y0 = 1 << 20, x1 = -1, y1 = -1;
+        stack[sp++] = i0; seen[i0] = 1;
+        while (sp) {
+            int k = stack[--sp], r = k / 320, x = k % 320;
+            for (int pl = 0; pl < 4; pl++) {
+                if (s.nwr >= cap) { cap = cap ? cap * 2 : 256; s.wr = realloc(s.wr, sizeof(SmWrite) * (size_t)cap); }
+                SmWrite *w = &s.wr[s.nwr++]; w->row = (int16_t)r; w->x = (int16_t)x; w->plane = (uint8_t)pl; w->bit = (uint8_t)((mem[k] >> pl) & 1);
+            }
+            if (x < x0) x0 = x; if (x > x1) x1 = x; if (r < y0) y0 = r; if (r > y1) y1 = r;
+            SM_RESIDUAL_PIXELS++;
+            for (int dy = -2; dy <= 2; dy++) for (int dx = -2; dx <= 2; dx++) {        /* group pixels up to 2 apart */
+                int rr = r + dy, xx = x + dx;
+                if (rr < 0 || rr >= R || xx < 0 || xx >= 320) continue;
+                int kk = rr * 320 + xx;
+                if (!seen[kk] && img[kk] != mem[kk]) { seen[kk] = 1; stack[sp++] = kk; }
+            }
+        }
+        s.x = x0; s.y = y0; s.w = x1 - x0 + 1; s.h = y1 - y0 + 1; s.residual = 1;
+        u->spr[u->nspr++] = s; SM_RESIDUAL_OBJECTS++;
+    }
+    free(stack); free(img); free(mem); free(seen);
+}
+
+static void finalize(int frame) {
+    SmUpdate u; memset(&u, 0, sizeof u);
+    u.frame = frame;
+    /* background: full-line copies (A->D, 40 words x 2 rows, contiguous 160 bytes) */
+    for (int i = 0; i < ncur; i++) {
+        Blit *b = &cur[i];
+        if ((b->con0 & 0xff) == 0xf0 && (b->con0 & 0x0900) == 0x0900 && b->w == 40 && b->h == 2 && b->dmod == 0 && b->amod == 0 && u.nrows < SM_MAXROWS) {
+            u.dst[u.nrows] = b->d & 0x7fffe; u.src[u.nrows] = b->a & 0x7fffe; u.nrows++;
+        }
+    }
+    /* keep rows sorted by destination (they are drawn top to bottom already, this is just a safeguard) */
+    for (int i = 1; i < u.nrows; i++) for (int j = i; j > 0 && u.dst[j] < u.dst[j - 1]; j--) {
+        uint32_t t = u.dst[j]; u.dst[j] = u.dst[j - 1]; u.dst[j - 1] = t; t = u.src[j]; u.src[j] = u.src[j - 1]; u.src[j - 1] = t;
+    }
+    /* the playfield rows must be one contiguous block of 160-byte lines for address -> row mapping */
+    for (int r = 1; r < u.nrows; r++) if (u.dst[r] != u.dst[0] + 160u * (uint32_t)r) { u.nrows = 0; break; }
+    /* sprites: masked cookie-cut blits (minterm $CA, ABCD), one per bitplane, grouped by shared mask */
+    for (int i = 0; i < ncur && u.nspr < SM_MAXSPR && u.nrows;) {
+        Blit *b = &cur[i];
+        if ((b->con0 & 0xff) != 0xca || (b->con0 & 0x0f00) != 0x0f00) { i++; continue; }
+        int n = 1;
+        while (i + n < ncur && n < 4) {
+            Blit *c = &cur[i + n];
+            if ((c->con0 & 0xff) != 0xca || c->a != b->a || c->w != b->w || c->h != b->h || c->d != b->d + 40u * (uint32_t)n) break;
+            n++;
+        }
+        /* unwrapped position of plane 0: row and x (may be negative at the left edge) */
+        int64_t off0 = (int64_t)(b->d & 0x7fffe) - (int64_t)u.dst[0];
+        int64_t rowf = off0 >= 0 ? off0 / 160 : -((-off0 + 159) / 160);
+        int uy0 = (int)rowf, ux0 = (int)((off0 - rowf * 160) * 8);
+        if (ux0 >= 160 * 8 - 64) { uy0++; ux0 -= 1280; }       /* just before the next row: a left-edge sprite */
+        SmSprite s; memset(&s, 0, sizeof s);
+        int cap = 0, bx0 = 1 << 20, by0 = 1 << 20, bx1 = -(1 << 20), by1 = -(1 << 20);
+        for (int p = 0; p < n; p++) plane_writes(&cur[i + p], u.dst[0], u.nrows, &s.wr, &s.nwr, &cap, ux0, uy0, &bx0, &by0, &bx1, &by1);
+        if (s.nwr) { s.x = bx0; s.y = by0; s.w = bx1 - bx0 + 1; s.h = by1 - by0 + 1; u.spr[u.nspr++] = s; }
+        else free(s.wr);
+        i += n;
+    }
+    if (u.nrows >= 100) add_residuals(&u);
+    for (int i = 0; i < upd[1].nspr; i++) free(upd[1].spr[i].wr);
+    upd[1] = upd[0];
+    upd[0] = u;
+    upd[0].valid = u.nrows >= 100;               /* a full playfield redraw */
+}
+
+static Blit last[2048]; static int nlast;
+/* The game also draws some objects with the CPU straight into the buffer on show, on the in-between frame.
+   Re-capture CPU-drawn objects of the latest update every frame (dropping the previous ones first). */
+static void refresh_residuals(SmUpdate *u) {
+    int k = 0;
+    for (int i = 0; i < u->nspr; i++) { if (u->spr[i].residual) free(u->spr[i].wr); else u->spr[k++] = u->spr[i]; }
+    u->nspr = k;
+    add_residuals(u);
+}
+void smooth_frame_end(int frame) {
+    if (ncur > 0) { memcpy(last, cur, sizeof(Blit) * (size_t)ncur); nlast = ncur; finalize(frame); }
+    else if (upd[0].valid) refresh_residuals(&upd[0]);
+    ncur = 0;
+}
+
+const SmUpdate *smooth_update(int which) { return &upd[which & 1]; }
+
+/* decode one 320-pixel interleaved line (4 planes, 40 bytes each) into colour indices */
+static void decode_line(uint32_t addr, uint8_t *out) {
+    for (int x = 0; x < 320; x++) {
+        int v = 0;
+        for (int p = 0; p < 4; p++) { uint32_t a = (addr + (uint32_t)p * 40 + (uint32_t)(x >> 3)) & 0x7ffff; v |= ((MEM[a] >> (7 - (x & 7))) & 1) << p; }
+        out[x] = (uint8_t)v;
+    }
+}
+
+/* scroll between the two updates, in lines (most common source-line difference over matching rows) */
+static int scroll_delta(const SmUpdate *a, const SmUpdate *b) {
+    int votes[65] = {0};
+    for (int r = 0; r < a->nrows && r < b->nrows; r++) {
+        if (a->dst[r] != b->dst[r]) continue;
+        int64_t d = (int64_t)a->src[r] - (int64_t)b->src[r];
+        if (d % 160) continue;
+        d /= 160;
+        if (d >= -32 && d <= 32) votes[d + 32]++;
+    }
+    int best = 32;
+    for (int i = 0; i < 65; i++) if (votes[i] > votes[best]) best = i;
+    return votes[best] ? best - 32 : 0;
+}
+
+/* source address for "background row q" of update N (q may lie outside 0..nrows-1 when sliding) */
+static uint32_t bg_row_addr(const SmUpdate *n, const SmUpdate *p, int dy, int q) {
+    if (!p) p = n;
+    if (q >= 0 && q < n->nrows) return n->src[q];
+    int qp = q + dy;                                  /* the same background line in the previous update */
+    if (qp >= 0 && qp < p->nrows) return p->src[qp];
+    if (q < 0) return n->src[0];
+    return n->src[n->nrows - 1];
+}
+
+static int compose_update(const SmUpdate *n, const SmUpdate *p, double phase, int S, uint8_t *out) {
+    int ok = p && n->valid && p->valid && n->nrows == p->nrows && n->dst[0] == p->dst[0];
+    if (!n->nrows) return 0;
+    if (!ok) phase = 1.0;
+    if (phase < 0) phase = 0; if (phase > 1) phase = 1;
+    int W = 320 * S, H = n->nrows * S;
+    int dy = ok ? scroll_delta(n, p) : 0;
+    if (!p) p = n;
+    static uint8_t line[320];
+    /* background: N's rows shifted back by (1 - phase) * dy lines, at 1/S line precision */
+    double shift = (1.0 - phase) * dy;
+    uint32_t cached = 0xffffffffu;
+    for (int Y = 0; Y < H; Y++) {
+        double fq = (double)Y / S - shift;
+        int q = (int)(fq >= 0 ? fq : fq - 1);         /* floor */
+        uint32_t addr = bg_row_addr(n, p, dy, q);
+        if (addr != cached) { decode_line(addr, line); cached = addr; }
+        uint8_t *o = out + (size_t)Y * W;
+        for (int x = 0; x < 320; x++) { uint8_t v = line[x]; for (int k = 0; k < S; k++) o[x * S + k] = v; }
+    }
+    /* sprites of N, each moved from its matched position in N-1 */
+    int used[SM_MAXSPR] = {0};
+    for (int i = 0; i < n->nspr; i++) {
+        const SmSprite *s = &n->spr[i];
+        double sx = s->x, sy = s->y;
+        if (ok && phase < 1.0) {
+            int best = -1; double bd = 1e9;
+            for (int j = 0; j < p->nspr; j++) {
+                const SmSprite *t = &p->spr[j];
+                if (used[j] || abs(t->w - s->w) > 12 || abs(t->h - s->h) > 12) continue;
+                double ddx = (t->x + t->w / 2.0) - (s->x + s->w / 2.0), ddy = (t->y + t->h / 2.0) - (s->y + s->h / 2.0);
+                double d2 = ddx * ddx + ddy * ddy;
+                if (d2 < bd) { bd = d2; best = j; }
+            }
+            if (best >= 0 && bd <= 28.0 * 28.0) {
+                used[best] = 1;
+                const SmSprite *t = &p->spr[best];
+                sx = t->x + (s->x - t->x) * phase;
+                sy = t->y + (s->y - t->y) * phase;
+            }
+        }
+        int DX = (int)((sx - s->x) * S + (sx >= s->x ? 0.5 : -0.5)), DY = (int)((sy - s->y) * S + (sy >= s->y ? 0.5 : -0.5));
+        for (int k = 0; k < s->nwr; k++) {
+            const SmWrite *w = &s->wr[k];
+            uint8_t m = (uint8_t)(1u << w->plane), v = w->bit ? m : 0;
+            for (int yy = 0; yy < S; yy++) {
+                int Y = w->row * S + yy + DY; if (Y < 0 || Y >= H) continue;
+                uint8_t *o = out + (size_t)Y * W;
+                for (int xx = 0; xx < S; xx++) {
+                    int X = w->x * S + xx + DX; if (X < 0 || X >= W) continue;
+                    o[X] = (uint8_t)((o[X] & ~m) | v);
+                }
+            }
+        }
+    }
+    return ok;
+}
+
+int smooth_compose(double phase, int S, uint8_t *out) { return compose_update(&upd[0], &upd[1], phase, S, out); }
+
+long smooth_selftest(void) {
+    SmUpdate *n = &upd[0];
+    if (!n->nrows || !n->valid) return -1;          /* only full redraws are ever interpolated */
+    uint8_t *img = malloc((size_t)n->nrows * 320);
+    smooth_compose(1.0, 1, img);
+    long diff = 0; uint8_t line[320]; int x0 = 999, x1 = -1, y0 = 999, y1 = -1;
+    for (int r = 0; r < n->nrows; r++) {
+        decode_line(n->dst[r], line);
+        for (int x = 0; x < 320; x++) if (line[x] != img[r * 320 + x]) {
+            diff++; if (x < x0) x0 = x; if (x > x1) x1 = x; if (r < y0) y0 = r; if (r > y1) y1 = r;
+        }
+    }
+    free(img);
+    if (diff && getenv("RI_SMOOTH_DEBUG")) {
+        fprintf(stderr, "update@%d: %ld px differ in box x %d-%d rows %d-%d; %d rows, %d sprites; blits:", n->frame, diff, x0, x1, y0, y1, n->nrows, n->nspr);
+        int counts[256] = {0};
+        for (int i = 0; i < nlast; i++) counts[last[i].con0 & 0xff]++;
+        for (int i = 0; i < 256; i++) if (counts[i]) fprintf(stderr, " lf%02x:%d", i, counts[i]);
+        fprintf(stderr, "\n");
+        for (int i = 0; i < nlast; i++) {
+            Blit *b = &last[i];
+            if ((b->con0 & 0xff) == 0xf0 && b->w == 40 && b->h == 2) continue;
+            int xb, row = locate(n, b->d & 0x7fffe, &xb);
+            fprintf(stderr, "   blit %d lf%02x use%x w%d h%d a%x b%x d%x dmod%d row %d xb %d ash %d afwm %04x alwm %04x\n", i, b->con0 & 0xff,
+                    (b->con0 >> 8) & 15, b->w, b->h, b->a, b->b, b->d, b->dmod, row, row >= 0 ? xb : -1, b->con0 >> 12, b->afwm, b->alwm);
+        }
+    }
+    return diff;
+}
+
+/* phase (0..1) of the in-between picture at continuous game time `now` (frames, fractional) */
+double smooth_phase(double now) {
+    const SmUpdate *n = &upd[0], *p = &upd[1];
+    int interval = n->frame - p->frame;
+    if (!n->valid || !p->valid || interval <= 0 || interval > 6) return 1.0;
+    double ph = (now - (n->frame + 1)) / interval;
+    return ph < 0 ? 0 : ph > 1 ? 1 : ph;
+}
+
+/* Full picture at S x resolution: playfield lines from the interpolating compositor, everything else
+   (score bar, bottom panel, non-game screens) from the normal frame, scaled. out: (320*S) x (256*S) RGB. */
+int SM_SHOWN_BUFFER = -1;      /* which update's buffer the screen shows: 0 latest, 1 previous */
+int SM_MIXED_BUFFERS;          /* 1 if this frame showed both buffers (the copper switched part-way down) */
+int smooth_render_hires(double phase, int S, const uint8_t *rgb1x, uint8_t *out) {
+    static uint8_t *idx; static size_t idxcap;
+    const SmUpdate *n = &upd[0], *p = &upd[1];
+    int W = 320 * S, have = 0;
+    if (n->valid && n->nrows) {
+        size_t need = (size_t)n->nrows * S * W;
+        if (need > idxcap) { free(idx); idx = malloc(need); idxcap = need; }
+        smooth_compose(phase, S, idx);
+        have = 1;
+    }
+    int used = 0; SM_SHOWN_BUFFER = -1; SM_MIXED_BUFFERS = 0;
+    for (int y = 0; y < 256; y++) {
+        int r = -1;
+        uint32_t ptr = DISP_LINE_PTR[y];
+        if (have && ptr) {
+            const SmUpdate *bufs[2] = {n, p};
+            for (int k = 0; k < 2 && r < 0; k++) {
+                const SmUpdate *u = bufs[k];
+                if (!u->nrows) continue;
+                if (ptr >= u->dst[0] && ptr < u->dst[0] + 160u * (uint32_t)n->nrows && (ptr - u->dst[0]) % 160 == 0) { r = (int)((ptr - u->dst[0]) / 160); if (SM_SHOWN_BUFFER >= 0 && SM_SHOWN_BUFFER != k) SM_MIXED_BUFFERS = 1; SM_SHOWN_BUFFER = k; }
+            }
+        }
+        for (int k = 0; k < S; k++) {
+            uint8_t *o = out + ((size_t)(y * S + k) * W) * 3;
+            if (r >= 0) {
+                const uint8_t *src = idx + ((size_t)(r * S + k) * W);
+                const uint8_t (*pal)[3] = (const uint8_t (*)[3])DISP_LINE_PAL[y];
+                for (int x = 0; x < W; x++) { const uint8_t *c = pal[src[x] & 31]; o[3 * x] = c[0]; o[3 * x + 1] = c[1]; o[3 * x + 2] = c[2]; }
+            } else {
+                const uint8_t *src = rgb1x + (size_t)y * 320 * 3;
+                for (int x = 0; x < 320; x++) for (int j = 0; j < S; j++) memcpy(o + 3 * (x * S + j), src + 3 * x, 3);
+            }
+        }
+        if (r >= 0) used++;
+    }
+    return used;          /* number of screen lines that were interpolated */
+}

@@ -11,7 +11,7 @@ void settings_default(Settings *s) {
     memset(s, 0, sizeof *s);
     s->fullscreen = 0; s->res_w = 0; s->res_h = 0; s->aspect = 0; s->smooth = 0;
     s->jump_button = 0; s->sound = 1; s->lives = 0; s->widescreen = 0;
-    s->fps = FPS_COUNT - 1; s->motion = 1;          /* match monitor + frame blend */
+    s->fps = FPS_COUNT - 1; s->motion = 2;          /* match monitor + interpolation */
 }
 
 void settings_load(Settings *s, const char *path) {
@@ -29,16 +29,17 @@ void settings_load(Settings *s, const char *path) {
         else if (!strcmp(k, "sound")) s->sound = v != 0;
         else if (!strcmp(k, "lives")) s->lives = v != 0;
         else if (!strcmp(k, "fps")) s->fps = (v >= 0 && v < FPS_COUNT) ? v : 0;
-        else if (!strcmp(k, "motion")) s->motion = v != 0;
+        else if (!strcmp(k, "motion")) s->motion = (v >= 0 && v <= 2) ? v : 2;
     }
     fclose(f);
-    if (version < 2) { s->fps = FPS_COUNT - 1; s->motion = 1; }   /* earlier files had a 50 Hz default */
+    if (version < 2) s->fps = FPS_COUNT - 1;                       /* earlier files had a 50 Hz default */
+    if (version < 3 && s->motion == 1) s->motion = 2;               /* blend was the best option before interpolation */
 }
 
 void settings_save(const Settings *s, const char *path) {
     FILE *f = ri_fopen(path, "w");
     if (!f) return;
-    fprintf(f, "version=2\nfullscreen=%d\nres_w=%d\nres_h=%d\naspect=%d\nsmooth=%d\njump_button=%d\nsound=%d\nlives=%d\nfps=%d\nmotion=%d\n",
+    fprintf(f, "version=3\nfullscreen=%d\nres_w=%d\nres_h=%d\naspect=%d\nsmooth=%d\njump_button=%d\nsound=%d\nlives=%d\nfps=%d\nmotion=%d\n",
             s->fullscreen, s->res_w, s->res_h, s->aspect, s->smooth, s->jump_button, s->sound, s->lives, s->fps, s->motion);
     fclose(f);
 }

@@ -3,6 +3,7 @@
    so native runs can be validated byte-for-byte against the Python reference emulator. */
 #include "m68k_rt.h"
 #include "amiga.h"
+#include "smooth.h"
 #include <string.h>
 #include <math.h>
 
@@ -148,6 +149,8 @@ static void blit(void) {
     #define SMOD(off) ((int32_t)(((int32_t)(R(off) ^ 0x8000) - 0x8000) & ~1))
     int32_t cmod = SMOD(0x60), bmod = SMOD(0x62), amod = SMOD(0x64), dmod = SMOD(0x66);
     uint32_t adat = R(0x74), bdat = R(0x72), cdat = R(0x70);
+    if (AM.smooth_capture)
+        smooth_blit(con0, con1, w, h, apt, bpt, cpt, dpt, amod, bmod, cmod, dmod, afwm, alwm);
     if (AM.blitlog)     /* frame pc con0 con1 w h apt bpt cpt dpt amod bmod cmod dmod afwm alwm */
         fprintf(AM.blitlog, "%d %x %04x %04x %d %d %x %x %x %x %d %d %d %d %04x %04x\n", AM.frame, PCS, con0, con1, w, h,
                 apt, bpt, cpt, dpt, (int)amod, (int)bmod, (int)cmod, (int)dmod, afwm, alwm);
@@ -318,6 +321,8 @@ static void display_consume(void) {
     for (int i = 0; i < dw_n; i++) { if (dw[i].reg == 0x096) ddmacon = dw[i].val; else dregs[dw[i].reg] = dw[i].val; }
     dw_n = 0;
 }
+uint32_t DISP_LINE_PTR[256];            /* plane-0 address fetched for each output line (0 = no bitplanes) */
+uint8_t DISP_LINE_PAL[256][32][3];      /* palette in effect on each output line */
 void display_render(uint8_t *rgb /* 320*256*3 */) {
     display_apply_only();
     int ei = 0;
@@ -329,8 +334,9 @@ void display_render(uint8_t *rgb /* 320*256*3 */) {
         int hstart = diws & 0xff, hstop = (diwe & 0xff) | 0x100;
         int con0 = dregs[0x100], nplanes = (con0 >> 12) & 7;
         int active = (ddmacon & 0x300) == 0x300 && vstart <= line && line < vstop && nplanes;
-        int rowlen = 0, first = 0;
+        int rowlen = 0, first = 0; uint32_t line_fetch = 0;
         if (active) {
+            line_fetch = (((uint32_t)dregs[0x0e0] << 16) | dregs[0x0e2]) & 0x7fffe;
             int ddfs = dregs[0x092] & 0xfc, ddfe = dregs[0x094] & 0xfc;
             int diff = ddfe - ddfs, words = (diff >= 0 ? diff / 8 : -((-diff + 7) / 8)) + 1;
             if (words < 0) words = 0;
@@ -360,8 +366,9 @@ void display_render(uint8_t *rgb /* 320*256*3 */) {
             first = ddfs * 2 + 17;
         }
         if (line >= 0x2c && line < 0x2c + 256) {
-            int y = line - 0x2c; uint8_t cols[32][3];
+            int y = line - 0x2c; uint8_t (*cols)[3] = DISP_LINE_PAL[y];
             for (int i = 0; i < 32; i++) { int c = dregs[0x180 + 2 * i]; cols[i][0] = (uint8_t)(((c >> 8) & 15) * 17); cols[i][1] = (uint8_t)(((c >> 4) & 15) * 17); cols[i][2] = (uint8_t)((c & 15) * 17); }
+            DISP_LINE_PTR[y] = line_fetch;
             for (int x = 0; x < 320; x++) {
                 int xs = x + 0x81, src = xs - first, ci = 0;
                 if (rowlen && src >= 0 && src < rowlen && xs >= hstart && xs < hstop) ci = row[src] & 31;
@@ -462,6 +469,13 @@ static int ipl(void) {
     return 1;
 }
 static void vblank(void) {
+    if (AM.smooth_capture) {
+        smooth_frame_end(AM.frame);
+        if (AM.smooth_selftest && smooth_update(0)->frame == AM.frame && smooth_update(0)->nrows) {
+            long d = smooth_selftest();
+            if (d >= 0) { AM.st_updates++; if (d) { AM.st_bad++; AM.st_pixels += d; } }
+        }
+    }
     if (AM.opt_audio) { audio_render(AM.audio, AM.audio_n, AM.audio_hz); if (AM.on_audio) AM.on_audio(AM.audio, AM.audio_n); }
     if (AM.opt_display) {
         if (AM.on_frame) AM.on_frame(AM.frame); else display_consume();
@@ -581,6 +595,7 @@ void amiga_init(const uint8_t *img, size_t img_len, const uint8_t *disk, size_t 
     if (OPT_LIVES) { MEM[0x1de66] = 0x4e; MEM[0x1de67] = 0x71; MEM[0x1de68] = 0x4e; MEM[0x1de69] = 0x71; }
     IMG_BASE = 0x1000; IMG_END = 0x1000 + (uint32_t)img_len;
     free(EXECUTED); EXECUTED = calloc(img_len, 1);
+    smooth_reset();
     DISK = disk; DISK_LEN = disk_len;
     /* full machine reset so the game can be started again from the menu */
     memset(custom, 0, sizeof custom);

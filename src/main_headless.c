@@ -3,6 +3,7 @@
                       [--input FILE] [--render DIR --render-every K --render-from F] */
 #include "m68k_rt.h"
 #include "amiga.h"
+#include "smooth.h"
 #include <string.h>
 
 static uint8_t *load(const char *p, size_t *n) {
@@ -35,7 +36,34 @@ static void wav_header(FILE *f, uint32_t frames) {
 }
 static const char *rdir; static int r_every = 50, r_from = 0;
 static uint8_t rgb[320 * 256 * 3];
+static long hr_checked, hr_lines, hr_bad;
 static void on_frame(int frame) {
+    if (getenv("RI_HIRES_TEST")) {            /* compare the interpolated renderer at phase 1 with the real frame */
+        static uint8_t *hi; if (!hi) hi = malloc(1280 * 1024 * 3);
+        display_render(rgb);
+        int lines = smooth_render_hires(1.0, 4, rgb, hi);
+        extern int SM_SHOWN_BUFFER, SM_MIXED_BUFFERS;
+        static long torn; if (lines && SM_MIXED_BUFFERS) torn++;
+        if (getenv("RI_TORN_REPORT") && frame == AM.max_frames) fprintf(stderr, "frames where the original display switched buffers part-way down (tear): %ld\n", torn);
+        if (lines && SM_SHOWN_BUFFER == 0 && !SM_MIXED_BUFFERS) {   /* the whole playfield shows the latest buffer */
+            hr_checked++; hr_lines += lines; long bad = 0;
+            for (int y = 0; y < 256; y++) for (int x = 0; x < 320; x++)
+                bad += memcmp(hi + ((size_t)(y * 4) * 1280 + x * 4) * 3, rgb + ((size_t)y * 320 + x) * 3, 3) != 0;
+            if (bad) {
+                hr_bad++;
+                if (getenv("RI_HIRES_DEBUG") && hr_bad <= 6) {
+                    long memchg = smooth_selftest();              /* compositor vs memory right now */
+                    int x0 = 999, x1 = -1, y0 = 999, y1 = -1;
+                    for (int y = 0; y < 256; y++) for (int x = 0; x < 320; x++)
+                        if (memcmp(hi + ((size_t)(y * 4) * 1280 + x * 4) * 3, rgb + ((size_t)y * 320 + x) * 3, 3)) {
+                            if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
+                    fprintf(stderr, "frame %d: %ld px differ, box x %d-%d y %d-%d; compositor vs memory now: %ld px differ\n",
+                            frame, bad, x0, x1, y0, y1, memchg);
+                }
+            }
+        }
+        return;
+    }
     if (rdir && frame >= r_from && frame % r_every == 0) {
         display_render(rgb);
         char p[512]; snprintf(p, sizeof p, "%s/frame_%05d.ppm", rdir, frame);
@@ -60,6 +88,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--save-at")) { save_at = atoi(argv[++i]); save_file = argv[++i]; }
         else if (!strcmp(argv[i], "--load")) load_file = argv[++i];
         else if (!strcmp(argv[i], "--batch")) RT_BATCH = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--smooth-test")) { AM.smooth_capture = 1; AM.smooth_selftest = 1; AM.opt_blit = 1; }
         else if (!strcmp(argv[i], "--blitlog")) { AM.blitlog = fopen(argv[++i], "w"); AM.opt_blit = 1; }
         else if (!strcmp(argv[i], "--displog")) AM.displog = fopen(argv[++i], "w");
         else if (!strcmp(argv[i], "--wav")) { wav = fopen(argv[++i], "wb"); wav_header(wav, 0); AM.opt_audio = 1; AM.audio_hz = 44100; AM.audio_n = 882; AM.on_audio = on_audio; }
@@ -94,6 +123,11 @@ int main(int argc, char **argv) {
     cpu_run();
     if (wav) { wav_header(wav, wav_frames); fclose(wav); }
     if (AM.blitlog) fclose(AM.blitlog);
+    if (getenv("RI_HIRES_TEST")) printf("hi-res renderer: %ld frames checked (%ld playfield lines), %ld differ from the real frame\n", hr_checked, hr_lines, hr_bad);
+    if (AM.smooth_selftest)
+    {   extern long SM_RESIDUAL_PIXELS, SM_RESIDUAL_OBJECTS;
+        printf("smooth self-test: %ld updates checked, %ld with differences (%ld pixels); CPU-drawn objects captured: %ld (%ld pixels)\n",
+               AM.st_updates, AM.st_bad, AM.st_pixels, SM_RESIDUAL_OBJECTS, SM_RESIDUAL_PIXELS); }
     if (AM.displog) fclose(AM.displog);
     char p[512];
     snprintf(p, sizeof p, "%s_chipram.bin", out); FILE *f = fopen(p, "wb"); fwrite(MEM, 1, CHIP, f); fclose(f);

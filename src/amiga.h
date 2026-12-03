@@ -12,6 +12,8 @@ typedef struct {
     void (*on_frame)(int frame);   /* called at vblank when display is enabled: render or display_skip() */
     void (*on_input)(int frame);   /* called after vblank: set fire/joy1/kbq */
     uint64_t blits, blit_words; int line_blits;
+    int smooth_capture, smooth_selftest;         /* motion interpolation: capture draw calls / self-check */
+    long st_updates, st_bad, st_pixels;
     FILE *blitlog;                               /* optional: one line per blit (analysis) */
     FILE *displog;                               /* optional: bitplane pointers per frame (analysis) */
     int opt_audio, audio_hz, audio_n;            /* audio_n = samples per frame (hz / 50) */
@@ -23,6 +25,8 @@ extern AmigaState AM;
 void amiga_init(const uint8_t *img, size_t img_len, const uint8_t *disk, size_t disk_len);
 void display_render(uint8_t *rgb);   /* 320x256x3 */
 void display_skip(void);
+extern uint32_t DISP_LINE_PTR[256];
+extern uint8_t DISP_LINE_PAL[256][32][3];
 void audio_render(int16_t *out, int n, int hz);
 size_t amiga_state_save(uint8_t **out);          /* malloc'd snapshot; call only between frames */
 int amiga_state_load(const uint8_t *data, size_t n);  /* 1 = ok */

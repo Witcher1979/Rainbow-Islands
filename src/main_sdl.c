@@ -680,6 +680,9 @@ int main(int argc, char **argv) {
 #ifndef _WIN32
     SDL_SetMainReady();
 #endif
+    /* 4K and other scaled displays: use real pixels, not Windows' scaled coordinates (otherwise a
+       3840x2160 setting is drawn at a lower resolution and stretched by Windows) */
+    SDL_SetHint("SDL_WINDOWS_DPI_AWARENESS", "permonitorv2");
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_TIMER | SDL_INIT_GAMECONTROLLER | SDL_INIT_AUDIO) != 0) {
         fprintf(stderr, "SDL_Init: %s\n", SDL_GetError()); return 1;
     }
@@ -702,7 +705,7 @@ int main(int argc, char **argv) {
     ri_timer_precise(1);           /* 1 ms sleeps on Windows (default is ~15.6 ms) */
     SDL_SetHint("SDL_TIMER_RESOLUTION", "1");
     build_res_list();
-    SDL_Window *win = SDL_CreateWindow("Rainbow Islands", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, 960, 768, SDL_WINDOW_RESIZABLE);
+    SDL_Window *win = SDL_CreateWindow("Rainbow Islands", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, 960, 768, SDL_WINDOW_RESIZABLE | 0x2000 /* SDL_WINDOW_ALLOW_HIGHDPI */);
     if (!win) { fprintf(stderr, "SDL_CreateWindow: %s\n", SDL_GetError()); return 1; }
     SDL_Renderer *ren = SDL_CreateRenderer(win, -1, SDL_RENDERER_ACCELERATED);
     if (!ren) ren = SDL_CreateRenderer(win, -1, 0);

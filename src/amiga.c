@@ -12,6 +12,7 @@ uint64_t CYCLES, ICOUNT;
 uint32_t PCS;
 uint8_t MEM[CHIP];
 int BATCH;
+int RT_BATCH = 200;
 uint8_t *EXECUTED;
 uint32_t IMG_BASE = 0x1000, IMG_END;
 int OPT_ISLAND = -1, OPT_LIVES = 0;

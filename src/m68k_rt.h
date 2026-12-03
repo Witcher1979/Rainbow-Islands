@@ -146,6 +146,7 @@ void rt_hle_disk_read(void);
 void rt_hle_disk_write(void);
 void rt_unknown_pc(uint32_t pc);
 extern int BATCH;
+extern int RT_BATCH;                /* instructions between hardware/interrupt checks (reference model: 200) */
 extern uint8_t *EXECUTED;          /* one byte per image byte */
 extern uint32_t IMG_BASE, IMG_END;
 extern int OPT_ISLAND, OPT_LIVES;

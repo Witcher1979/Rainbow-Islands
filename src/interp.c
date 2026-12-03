@@ -299,7 +299,7 @@ int rt_interpret(void) {
         if (STOPPED) return 0;                       /* the dispatcher handles the stopped state */
         if (rt_is_translated(PC)) return 0;
         uint32_t a = PC;
-        if (BATCH == 200) { int r = rt_end_batch(); BATCH = 0; if (r == 2) return 2; if (r == 1) continue; }
+        if (BATCH >= RT_BATCH) { int r = rt_end_batch(); BATCH = 0; if (r == 2) return 2; if (r == 1) continue; }
         BATCH++;
         if (a >= IMG_BASE && a < IMG_END) EXECUTED[a - IMG_BASE] = 1;
         PCS = a;

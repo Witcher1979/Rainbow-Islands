@@ -59,6 +59,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--render-from")) r_from = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--save-at")) { save_at = atoi(argv[++i]); save_file = argv[++i]; }
         else if (!strcmp(argv[i], "--load")) load_file = argv[++i];
+        else if (!strcmp(argv[i], "--batch")) RT_BATCH = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--blitlog")) { AM.blitlog = fopen(argv[++i], "w"); AM.opt_blit = 1; }
         else if (!strcmp(argv[i], "--displog")) AM.displog = fopen(argv[++i], "w");
         else if (!strcmp(argv[i], "--wav")) { wav = fopen(argv[++i], "wb"); wav_header(wav, 0); AM.opt_audio = 1; AM.audio_hz = 44100; AM.audio_n = 882; AM.on_audio = on_audio; }

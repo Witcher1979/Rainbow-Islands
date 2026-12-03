@@ -13,12 +13,12 @@ static uint8_t *load(const char *p, size_t *n) {
 
 /* input log: lines "frame fire joy1 [kbcode...]" written by amiga.py --record-input */
 typedef struct { int frame, fire, joy1, nk, k[8]; } InRec;
-static InRec *inp; static int in_n, in_i;
+static InRec *in_recs; static int in_n, in_i;
 static void on_input(int frame) {
-    while (in_i < in_n && inp[in_i].frame < frame) in_i++;
-    if (in_i < in_n && inp[in_i].frame == frame) {
-        AM.fire = inp[in_i].fire; AM.joy1 = inp[in_i].joy1;
-        for (int i = 0; i < inp[in_i].nk; i++) AM.kbq[AM.kb_n++] = inp[in_i].k[i];
+    while (in_i < in_n && in_recs[in_i].frame < frame) in_i++;
+    if (in_i < in_n && in_recs[in_i].frame == frame) {
+        AM.fire = in_recs[in_i].fire; AM.joy1 = in_recs[in_i].joy1;
+        for (int i = 0; i < in_recs[in_i].nk; i++) AM.kbq[AM.kb_n++] = in_recs[in_i].k[i];
         in_i++;
     }
 }
@@ -65,9 +65,9 @@ int main(int argc, char **argv) {
     }
     if (infile) {
         FILE *f = fopen(infile, "r"); if (!f) { perror(infile); return 1; }
-        inp = calloc(200000, sizeof *inp); char line[256];
+        in_recs = calloc(200000, sizeof *in_recs); char line[256];
         while (fgets(line, sizeof line, f) && in_n < 200000) {
-            InRec *r = &inp[in_n]; char *s = line; int n;
+            InRec *r = &in_recs[in_n]; char *s = line; int n;
             if (sscanf(s, "%d %d %d%n", &r->frame, &r->fire, &r->joy1, &n) < 3) continue;
             s += n; r->nk = 0;
             while (r->nk < 8 && sscanf(s, "%d%n", &r->k[r->nk], &n) == 1) { r->nk++; s += n; }

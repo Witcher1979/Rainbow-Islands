@@ -25,6 +25,7 @@
 #include "install.h"
 #include "smooth.h"
 #include "gpu.h"
+#include "secrets.h"
 #include <time.h>
 #include <string.h>
 
@@ -35,6 +36,7 @@ static uint8_t rgb[320 * 256 * 3], rgb_prev[320 * 256 * 3], rgb_out[320 * 256 * 
 static uint8_t rgb_hi[320 * HS * 256 * HS * 3];
 /* diagnostics (Home key toggles the overlay; figures are also written to ri_log.txt once a second) */
 static int diag_on; static FILE *diag_log; static int diag_lines;
+static int secrets_on; static char secrets_path[1100];
 static char diag_text[8][64];
 static const char *pm_shot;                 /* test aid: capture the game menu (over a synthetic background) */
 static uint8_t test_bg[320 * 256 * 3];
@@ -726,6 +728,7 @@ int main(int argc, char **argv) {
         if (!no_menu && !run_menu(win, ren, &pad, &S, shot)) break;
         no_menu = 0;
 
+        if (!secrets_path[0]) { ri_path(secrets_path, sizeof secrets_path, "ri_secrets.txt"); secrets_init(secrets_path); }
         /* ---- apply settings ---- */
         apply_window(win, &S);
         static int gpu_ok = 0; static char gpu_err[512];
@@ -795,6 +798,7 @@ int main(int argc, char **argv) {
                 fprintf(diag_log, "SDL %d.%d.%d  video %s  audio %s  renderer %s  output %dx%d  monitor %d Hz  target %d Hz  vsync %d  fullscreen %d  sound %s\n",
                         v.major, v.minor, v.patch, SDL_GetCurrentVideoDriver() ? SDL_GetCurrentVideoDriver() : "?",
                         SDL_GetCurrentAudioDriver() ? SDL_GetCurrentAudioDriver() : "none", rn, ww, wh, mon_hz, hz, vsync, S.fullscreen, adev ? "on" : "off");
+                secrets_save(secrets_path);
                 if (S.shader) fprintf(diag_log, "GPU shader: %s\n", gpu_ok ? "on" : gpu_err);
                 fflush(diag_log);
             }
@@ -812,6 +816,7 @@ int main(int argc, char **argv) {
                     }
                     if (down && !ev.key.repeat && sc == 19) { paused = !paused; continue; }
                     if (down && !ev.key.repeat && sc == 74) { diag_on = !diag_on; continue; }           /* Home: diagnostics */
+                    if (down && !ev.key.repeat && sc == 59) { secrets_on = !secrets_on; continue; }     /* F2: secrets tracker */
                     if (down && !ev.key.repeat && sc == 69) {
                         jump_button = !jump_button; S.jump_button = jump_button; settings_save(&S, SETTINGS_FILE);
                         SDL_SetWindowTitle(win, jump_button ? "Rainbow Islands  [jump: button]" : "Rainbow Islands  [jump: up]");
@@ -878,6 +883,7 @@ int main(int argc, char **argv) {
                     emu_sum += e1; if (e1 > emu_max) emu_max = e1;
                     acc -= game_ticks; ran++;
                 }
+                if (ran) secrets_update(rgb, amiga_island());
                 if (ran && S.runahead) {                              /* picture one frame ahead */
                     uint64_t e0 = SDL_GetPerformanceCounter(); amiga_run_ahead(); emu_sum += SDL_GetPerformanceCounter() - e0;
                 }
@@ -912,12 +918,17 @@ int main(int argc, char **argv) {
                         uint8_t *o = rgb_hi + (size_t)y * 320 * HS * 3;
                         for (int i = 0; i < 320 * HS * 3; i++) o[i] = (uint8_t)(o[i] * f >> 8);
                     }
+                if (secrets_on) secrets_draw(rgb_hi, 320 * HS, 256 * HS, HS);
                 show = rgb_hi; show_w = 320 * HS; show_h = 256 * HS;
             } else if (diag_on) {                                  /* overlay: dark box + figures */
                 memcpy(rgb_diag, show, sizeof rgb_diag);
                 for (int y = 2; y < 2 + 8 * 9 + 4; y++) for (int x = 2; x < 318; x++) { uint8_t *o = rgb_diag + (y * 320 + x) * 3; o[0] /= 4; o[1] /= 4; o[2] /= 4; }
                 for (int i = 0; i < 8; i++) font_draw(rgb_diag, 320, 256, 6, 5 + i * 9, diag_text[i], 255, 255, 160, 1);
                 show = rgb_diag;
+            }
+            if (secrets_on && !interp) {
+                if (show != rgb_diag) { memcpy(rgb_diag, show, sizeof rgb_diag); show = rgb_diag; }
+                secrets_draw(rgb_diag, 320, 256, 1);
             }
             (void)show_h;
             SDL_UpdateTexture(tex, NULL, show, show_w * 3);
@@ -982,7 +993,7 @@ int main(int argc, char **argv) {
                     fprintf(diag_log, "t=%3ds game %d fps, screen %d fps, emulate avg %.2f max %.2f ms, draw avg %.2f max %.2f ms, late %d, audio %u ms, dropouts %d\n",
                             diag_lines, frames_run, presents, emu_avg / 1000, emu_max * us / 1000, drw_avg / 1000, drw_max * us / 1000,
                             (int)late, q * 1000 / 44100, underruns);
-                    fflush(diag_log); diag_lines++;
+                    fflush(diag_log); diag_lines++; secrets_save(secrets_path);
                 }
                 if (getenv("RI_FPS_STATS")) fprintf(stderr, "%s | %s | %s | %s | %s\n", diag_text[0], diag_text[1], diag_text[2], diag_text[3], diag_text[4]);
                 presents = frames_run = 0; emu_sum = emu_max = drw_sum = drw_max = late = 0; stat_t0 = now;
@@ -990,6 +1001,7 @@ int main(int argc, char **argv) {
         }
         if (adev) { SDL_CloseAudioDevice(adev); adev = 0; }
         SDL_DestroyTexture(tex);
+        secrets_save(secrets_path);
         if (S.fullscreen != fullscreen) { S.fullscreen = fullscreen; settings_save(&S, SETTINGS_FILE); }
         SDL_SetWindowFullscreen(win, 0);
         if (shot) break;

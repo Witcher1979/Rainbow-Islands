@@ -25,6 +25,10 @@ static void on_input(int frame) {
     }
 }
 
+#ifdef RI_WATCH
+uint32_t WATCH_LO, WATCH_HI; static int watch_from;
+void watch_hit(uint32_t a, uint32_t v, int sz) { if (AM.frame >= watch_from) fprintf(stderr, "W f%d pc %06x a %06x v %x sz %d\n", AM.frame, PC, a, v, sz); }
+#endif
 static FILE *wav; static uint32_t wav_frames;
 static void on_audio(const int16_t *lr, int n) { fwrite(lr, 4, (size_t)n, wav); wav_frames += (uint32_t)n; }
 static void wav_header(FILE *f, uint32_t frames) {
@@ -39,6 +43,10 @@ static const char *rdir; static int r_every = 50, r_from = 0;
 static uint8_t rgb[320 * 256 * 3];
 static long hr_checked, hr_lines, hr_bad;
 static void on_frame(int frame) {
+    if (getenv("RI_LINEPTR") && frame == atoi(getenv("RI_LINEPTR"))) {
+        display_render(rgb);
+        for (int y = 190; y < 230; y += 2) fprintf(stderr, "line %d ptr %x\n", y, DISP_LINE_PTR[y]);
+    }
     if (getenv("RI_HIRES_DUMP") && frame >= atoi(getenv("RI_HIRES_DUMP")) && frame < atoi(getenv("RI_HIRES_DUMP")) + 12) {
         static uint8_t *hd; if (!hd) hd = malloc(1280 * 1024 * 3);
         display_render(rgb);
@@ -131,6 +139,9 @@ int main(int argc, char **argv) {
     }
     AM.on_input = on_input;
     AM.on_frame = on_frame;
+#ifdef RI_WATCH
+    if (getenv("RI_WATCH")) sscanf(getenv("RI_WATCH"), "%x,%x,%d", &WATCH_LO, &WATCH_HI, &watch_from);
+#endif
     amiga_init(img, il, disk, dl);
     if (load_file) {
         size_t sn; uint8_t *sd = load(load_file, &sn);

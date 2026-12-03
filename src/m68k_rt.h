@@ -34,15 +34,21 @@ static inline uint32_t rd32(uint32_t a) {
     a &= 0xffffff;
     return a < CHIP - 3 ? ((uint32_t)MEM[a] << 24 | MEM[a + 1] << 16 | MEM[a + 2] << 8 | MEM[a + 3]) : bus_rl(a);
 }
-static inline void wr8(uint32_t a, uint32_t v)  { a &= 0xffffff; if (a < CHIP) MEM[a] = (uint8_t)v; else bus_wb(a, (uint8_t)v); }
+#ifdef RI_WATCH
+extern uint32_t WATCH_LO, WATCH_HI; void watch_hit(uint32_t a, uint32_t v, int sz);
+#define WATCH(a, v, sz) do { if ((a) < WATCH_HI && (a) + (sz) > WATCH_LO) watch_hit(a, v, sz); } while (0)
+#else
+#define WATCH(a, v, sz) do { } while (0)
+#endif
+static inline void wr8(uint32_t a, uint32_t v)  { WATCH(a & 0xffffff, v, 1); a &= 0xffffff; if (a < CHIP) MEM[a] = (uint8_t)v; else bus_wb(a, (uint8_t)v); }
 static inline void wr16(uint32_t a, uint32_t v) {
     if (a & 1) rt_fatal("address error (word write)", a);
-    a &= 0xffffff; v &= 0xffff;
+    a &= 0xffffff; v &= 0xffff; WATCH(a, v, 2);
     if (a < CHIP - 1) { MEM[a] = (uint8_t)(v >> 8); MEM[a + 1] = (uint8_t)v; } else bus_ww(a, (uint16_t)v);
 }
 static inline void wr32(uint32_t a, uint32_t v) {
     if (a & 1) rt_fatal("address error (long write)", a);
-    a &= 0xffffff;
+    a &= 0xffffff; WATCH(a, v, 4);
     if (a < CHIP - 3) { MEM[a] = v >> 24; MEM[a + 1] = (uint8_t)(v >> 16); MEM[a + 2] = (uint8_t)(v >> 8); MEM[a + 3] = (uint8_t)v; }
     else bus_wl(a, v);
 }

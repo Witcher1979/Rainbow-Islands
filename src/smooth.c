@@ -26,7 +26,7 @@ void smooth_blit(int con0, int con1, int w, int h, uint32_t apt, uint32_t bpt, u
 static uint32_t rdw(uint32_t a) { a &= 0x7fffe; return (uint32_t)(MEM[a] << 8 | MEM[a + 1]); }
 
 /* row index (into u->dst) and byte offset for a destination address, or -1 */
-static int __attribute__((unused)) locate(const SmUpdate *u, uint32_t d, int *xbyte) {
+static int locate(const SmUpdate *u, uint32_t d, int *xbyte) {
     if (!u->nrows) return -1;
     int64_t off = (int64_t)d - (int64_t)u->dst[0];
     if (off >= 0) {

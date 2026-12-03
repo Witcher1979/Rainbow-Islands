@@ -245,8 +245,21 @@ int SM_HD;
             } else d0[2 * x] = d0[2 * x + 1] = d1[2 * x] = d1[2 * x + 1] = E;                             \
         }                                                                                                 \
     }
-static void scale2x8(const uint8_t *src, int w, int h, uint8_t *dst) { SCALE2X_BODY(uint8_t) }
-static void scale2x32(const uint32_t *src, int w, int h, uint32_t *dst) { SCALE2X_BODY(uint32_t) }
+/* Eagle: a corner takes the colour of its three outer neighbours when they agree (stronger rounding) */
+#define EAGLE_BODY(T)                                                                                     \
+    for (int y = 0; y < h; y++) {                                                                         \
+        int ym = y > 0 ? y - 1 : 0, yp = y < h - 1 ? y + 1 : h - 1;                                       \
+        const T *r0 = src + (size_t)ym * w, *r1 = src + (size_t)y * w, *r2 = src + (size_t)yp * w;        \
+        T *d0 = dst + (size_t)(2 * y) * 2 * w, *d1 = d0 + 2 * w;                                          \
+        for (int x = 0; x < w; x++) {                                                                     \
+            int xm = x > 0 ? x - 1 : 0, xp = x < w - 1 ? x + 1 : w - 1;                                   \
+            T A = r0[xm], B = r0[x], C = r0[xp], D = r1[xm], E = r1[x], F = r1[xp], G = r2[xm], H = r2[x], I = r2[xp]; \
+            d0[2 * x] = (D == A && A == B) ? A : E;  d0[2 * x + 1] = (B == C && C == F) ? C : E;           \
+            d1[2 * x] = (D == G && G == H) ? G : E;  d1[2 * x + 1] = (F == I && I == H) ? I : E;           \
+        }                                                                                                 \
+    }
+static void scale2x8(const uint8_t *src, int w, int h, uint8_t *dst) { if (SM_HD == 2) { EAGLE_BODY(uint8_t) } else { SCALE2X_BODY(uint8_t) } }
+static void scale2x32(const uint32_t *src, int w, int h, uint32_t *dst) { if (SM_HD == 2) { EAGLE_BODY(uint32_t) } else { SCALE2X_BODY(uint32_t) } }
 static void scale4x8(const uint8_t *src, int w, int h, uint8_t *dst) {
     static uint8_t *tmp; static size_t cap; size_t need = (size_t)w * h * 4;
     if (need > cap) { free(tmp); tmp = malloc(need); cap = need; }

@@ -142,6 +142,73 @@ static void apply_window(SDL_Window *win, const Settings *s) {
     }
 }
 
+/* ---- widescreen side fills. out: (2*sw) x 512 RGB; columns [0,sw) = left side, [sw,2sw) = right side,
+   two texture rows per original line. 1 = decorative border (own design), 2 = scenery colours carried
+   outwards, 3 = blurred mirror of the playfield edges. */
+static void sides_render(int mode, const uint8_t *rgb, int sw, uint8_t *out, double secs) {
+    int W = 2 * sw;
+    static float acc[256][2][3];
+    if (mode == 2 || mode == 3) {
+        /* per line: the colour near each edge (extend) or a mirrored strip (mirror), then blurred */
+        static float img[256][640][3];
+        for (int y = 0; y < 256; y++) {
+            const uint8_t *L = rgb + (size_t)y * 320 * 3;
+            for (int side = 0; side < 2; side++) {
+                float a[3] = {0, 0, 0};
+                for (int i = 0; i < 6; i++) { int x = side ? 319 - i : i; for (int c = 0; c < 3; c++) a[c] += L[3 * x + c] / 6.0f; }
+                for (int c = 0; c < 3; c++) acc[y][side][c] = a[c];
+            }
+            for (int x = 0; x < W; x++) {
+                int side = x >= sw, d = side ? x - sw : sw - 1 - x;      /* distance from the playfield edge */
+                float t = (float)d / (float)(sw > 1 ? sw - 1 : 1), *o = img[y][x];
+                if (mode == 2) {
+                    for (int c = 0; c < 3; c++) o[c] = acc[y][side][c] * (1.0f - 0.45f * t);
+                } else {
+                    int mx = d % 320; mx = side ? 319 - mx : mx;
+                    for (int c = 0; c < 3; c++) o[c] = L[3 * mx + c] * (0.55f - 0.25f * t);
+                }
+            }
+        }
+        /* blur: vertical then horizontal box blur (stronger for the mirror) */
+        int rv = mode == 2 ? 4 : 6, rh = mode == 2 ? 2 : 6;
+        static float tmp[256][640][3];
+        for (int x = 0; x < W; x++) for (int y = 0; y < 256; y++) {
+            float a[3] = {0, 0, 0}; int n = 0;
+            for (int k = -rv; k <= rv; k++) { int yy = y + k; if (yy < 0 || yy > 255) continue; for (int c = 0; c < 3; c++) a[c] += img[yy][x][c]; n++; }
+            for (int c = 0; c < 3; c++) tmp[y][x][c] = a[c] / n;
+        }
+        for (int y = 0; y < 256; y++) for (int x = 0; x < W; x++) {
+            int side = x >= sw, lo = side ? sw : 0, hi = side ? W - 1 : sw - 1;
+            float a[3] = {0, 0, 0}; int n = 0;
+            for (int k = -rh; k <= rh; k++) { int xx = x + k; if (xx < lo || xx > hi) continue; for (int c = 0; c < 3; c++) a[c] += tmp[y][xx][c]; n++; }
+            for (int r = 0; r < 2; r++) {
+                uint8_t *o = out + ((size_t)(2 * y + r) * W + x) * 3;
+                for (int c = 0; c < 3; c++) { float v = a[c] / n; o[c] = (uint8_t)(v > 255 ? 255 : v); }
+            }
+        }
+        return;
+    }
+    /* decorative border: night-blue gradient, a soft seven-colour band along the playfield edge,
+       and slowly drifting sparkles */
+    static const uint8_t band[7][3] = {{230,60,60},{240,150,40},{240,220,60},{80,200,80},{70,170,230},{60,90,210},{160,80,200}};
+    for (int y = 0; y < 512; y++) for (int x = 0; x < W; x++) {
+        int side = x >= sw, d = side ? x - sw : sw - 1 - x;
+        uint8_t *o = out + ((size_t)y * W + x) * 3;
+        float g = (float)y / 511.0f;
+        float r = 10 + 14 * g, gg = 14 + 20 * g, b = 50 + 50 * g;
+        int bw = sw / 24 + 1;                                         /* band stripe width */
+        if (d < 7 * bw + 2) {
+            int i = d / bw; if (i > 6) i = 6;
+            float f = d >= 7 * bw ? 0.4f : 0.85f;
+            r = r * (1 - f) + band[i][0] * f; gg = gg * (1 - f) + band[i][1] * f; b = b * (1 - f) + band[i][2] * f;
+        } else {
+            unsigned hsh = (unsigned)(x * 73856093u) ^ (unsigned)(((y + (int)(secs * 12)) / 3) * 19349663u);
+            if ((hsh % 997) == 0) { r = 230; gg = 230; b = 255; }
+        }
+        o[0] = (uint8_t)r; o[1] = (uint8_t)gg; o[2] = (uint8_t)b;
+    }
+}
+
 /* destination rectangle for the 320x256 PAL picture inside the output */
 static SDL_Rect game_rect(SDL_Renderer *ren, int aspect) {
     int ow, oh; SDL_GetRendererOutputSize(ren, &ow, &oh);
@@ -173,13 +240,15 @@ static void menu_value(const Settings *s, int item, char *out, size_t n) {
         else snprintf(out, n, "%d X %d", s->res_w, s->res_h);
         break;
     case M_ASPECT: snprintf(out, n, "%s", s->aspect == 0 ? "ORIGINAL 4:3" : s->aspect == 1 ? "STRETCH TO FILL" : "INTEGER SCALE"); break;
-    case M_FILTER: snprintf(out, n, "%s", s->smooth == 2 ? "PIXEL ART (SCALE4X)" : s->smooth ? "SMOOTH" : "SHARP"); break;
+    case M_FILTER: { static const char *F[5] = {"SHARP", "SMOOTH", "PIXEL ART (SCALE4X)", "PIXEL ART (EAGLE)", "CRT SCANLINES"};
+                     snprintf(out, n, "%s", F[s->smooth >= 0 && s->smooth < 5 ? s->smooth : 0]); break; }
     case M_FPS:
         if (FPS_CHOICES[s->fps]) snprintf(out, n, "%d FPS%s", FPS_CHOICES[s->fps], s->fps == 0 ? " (ORIGINAL)" : "");
         else snprintf(out, n, "MATCH MONITOR");
         break;
     case M_MOTION: snprintf(out, n, "%s", s->motion == 2 ? "INTERPOLATE" : s->motion == 1 ? "FRAME BLEND" : "OFF"); break;
-    case M_WIDE: snprintf(out, n, "COMING SOON"); break;
+    case M_WIDE: { static const char *W[4] = {"OFF", "DECORATIVE BORDER", "EXTENDED SCENERY", "BLURRED MIRROR"};
+                   snprintf(out, n, "%s", W[s->widescreen >= 0 && s->widescreen < 4 ? s->widescreen : 0]); break; }
     case M_JUMP: snprintf(out, n, "%s", s->jump_button ? "JUMP BUTTON (B / X)" : "UP = JUMP (AMIGA)"); break;
     case M_SOUND: snprintf(out, n, "%s", s->sound ? "ON" : "OFF"); break;
     case M_LIVES: snprintf(out, n, "%s", s->lives ? "ON" : "OFF"); break;
@@ -190,8 +259,8 @@ static const char *LABELS[M_COUNT] = {"DISPLAY", "RESOLUTION", "PICTURE", "FILTE
                                       "JUMP", "SOUND", "INFINITE LIVES", "START GAME", "QUIT"};
 static const char *HELP[M_COUNT] = {
     "WINDOWED OR FULLSCREEN", "SCREEN OR WINDOW SIZE", "HOW THE 4:3 PICTURE FILLS THE SCREEN",
-    "PIXEL ART ROUNDS EDGES AT 4X DETAIL; SHARP KEEPS SQUARE PIXELS; SMOOTH BLURS", "GAME RUNS AT 50 HZ. MATCH MONITOR IS SMOOTHEST; 50 IN FULLSCREEN USES A 50 HZ MODE",
-    "INTERPOLATE DRAWS IN-BETWEEN POSITIONS (4X DETAIL); BLEND CROSS-FADES", "SHOWS MORE OF THE LEVEL - NOT AVAILABLE YET",
+    "SCALE4X / EAGLE ROUND EDGES AT 4X; CRT ADDS SCANLINES; SHARP = SQUARE PIXELS", "GAME RUNS AT 50 HZ. MATCH MONITOR IS SMOOTHEST; 50 IN FULLSCREEN USES A 50 HZ MODE",
+    "INTERPOLATE DRAWS IN-BETWEEN POSITIONS (4X DETAIL); BLEND CROSS-FADES", "FILLS THE SIDES OF A WIDE SCREEN (THE LEVEL ITSELF IS 320 PIXELS WIDE)",
     "UP JUMPS AS ON THE AMIGA, OR USE A JUMP BUTTON", "", "", "PRESS ENTER OR A TO PLAY", ""};
 
 static void menu_draw(const Settings *s, int sel) {
@@ -211,7 +280,7 @@ static void menu_draw(const Settings *s, int sel) {
     int y0 = 80;
     for (int i = 0; i < M_COUNT; i++) {
         int y = y0 + i * 13 + (i >= M_START ? 6 : 0);
-        int disabled = i == M_WIDE;
+        int disabled = 0;
         if (i == sel) for (int yy = y - 3; yy < y + 10 && yy < MH; yy++) for (int x = 40; x < MW - 40; x++) {
             uint8_t *o = mbuf + (yy * MW + x) * 3; o[0] = 40; o[1] = 70; o[2] = 140;
         }
@@ -235,9 +304,10 @@ static void menu_change(Settings *s, int item, int dir) {
     case M_DISPLAY: s->fullscreen = !s->fullscreen; break;
     case M_RES: { int i = res_index(s) + dir; if (i < 0) i = nres - 1; if (i >= nres) i = 0; s->res_w = RES[i].w; s->res_h = RES[i].h; break; }
     case M_ASPECT: s->aspect = (s->aspect + 3 + dir) % 3; break;
-    case M_FILTER: s->smooth = (s->smooth + 3 + dir) % 3; break;
+    case M_FILTER: s->smooth = (s->smooth + 5 + dir) % 5; break;
     case M_FPS: s->fps = (s->fps + FPS_COUNT + dir) % FPS_COUNT; break;
     case M_MOTION: s->motion = (s->motion + 3 + dir) % 3; break;
+    case M_WIDE: s->widescreen = (s->widescreen + 4 + dir) % 4; break;
     case M_JUMP: s->jump_button = !s->jump_button; break;
     case M_SOUND: s->sound = !s->sound; break;
     case M_LIVES: s->lives = !s->lives; break;
@@ -276,11 +346,11 @@ static int run_menu(SDL_Window *win, SDL_Renderer *ren, SDL_GameController **pad
             for (int i = 0; i < 6; i++) prev[i] = st[i];
         }
         if (move) { sel = (sel + M_COUNT + move) % M_COUNT; }
-        if (change && sel < M_START && sel != M_WIDE) menu_change(s, sel, change);
+        if (change && sel < M_START) menu_change(s, sel, change);
         if (act) {
             if (sel == M_START) result = 1;
             else if (sel == M_QUIT) result = 0;
-            else if (sel < M_START && sel != M_WIDE) menu_change(s, sel, 1);
+            else if (sel < M_START) menu_change(s, sel, 1);
         }
         menu_draw(s, sel);
         if (shot) {                              /* test aid: save the menu screen and start */
@@ -651,9 +721,11 @@ int main(int argc, char **argv) {
         /* ---- apply settings ---- */
         apply_window(win, &S);
         SDL_SetHint("SDL_RENDER_SCALE_QUALITY", S.smooth ? "1" : "0");
-        int interp = S.motion == 2 || S.smooth == 2;      /* the 4x renderer: interpolation and/or pixel-art upscaling */
+        int interp = S.motion == 2 || S.smooth >= 2;      /* the 4x renderer: interpolation, upscaling, scanlines */
         int moving = S.motion == 2;
-        SM_HD = S.smooth == 2;
+        SM_HD = S.smooth == 2 ? 1 : S.smooth == 3 ? 2 : 0;
+        int scanlines = S.smooth == 4;
+        SDL_Texture *side_tex = NULL; int side_w = 0;
         SDL_Texture *tex = SDL_CreateTexture(ren, SDL_PIXELFORMAT_RGB24, SDL_TEXTUREACCESS_STREAMING,
                                              interp ? 320 * HS : 320, interp ? 256 * HS : 256);
         int jump_button = S.jump_button, fullscreen = S.fullscreen;
@@ -806,6 +878,13 @@ int main(int argc, char **argv) {
                     for (int y = 2 * HS; y < (2 + 8 * 9 + 4) * HS; y++) for (int x = 2 * HS; x < 318 * HS; x++) { uint8_t *o = rgb_hi + ((size_t)y * 320 * HS + x) * 3; o[0] /= 4; o[1] /= 4; o[2] /= 4; }
                     for (int i = 0; i < 8; i++) font_draw(rgb_hi, 320 * HS, 256 * HS, 6 * HS, (5 + i * 9) * HS, diag_text[i], 255, 255, 160, HS);
                 }
+                if (scanlines)                                     /* CRT look: darker gap between lines */
+                    for (int y = 0; y < 256 * HS; y++) {
+                        int k = y % HS, f = k == HS - 1 ? 128 : k == HS - 2 ? 205 : 256;
+                        if (f == 256) continue;
+                        uint8_t *o = rgb_hi + (size_t)y * 320 * HS * 3;
+                        for (int i = 0; i < 320 * HS * 3; i++) o[i] = (uint8_t)(o[i] * f >> 8);
+                    }
                 show = rgb_hi; show_w = 320 * HS; show_h = 256 * HS;
             } else if (diag_on) {                                  /* overlay: dark box + figures */
                 memcpy(rgb_diag, show, sizeof rgb_diag);
@@ -818,6 +897,27 @@ int main(int argc, char **argv) {
             SDL_SetRenderDrawColor(ren, 0, 0, 0, 255);
             SDL_RenderClear(ren);
             SDL_Rect dst = game_rect(ren, S.aspect);
+            if (S.widescreen && dst.x > 0) {                       /* fill the sides */
+                int sw = (dst.x * 320 + dst.w - 1) / dst.w + 1;    /* side width in original pixels */
+                if (sw > 320) sw = 320;
+                if (!side_tex || side_w != sw) {
+                    if (side_tex) SDL_DestroyTexture(side_tex);
+                    SDL_SetHint("SDL_RENDER_SCALE_QUALITY", "1");
+                    side_tex = SDL_CreateTexture(ren, SDL_PIXELFORMAT_RGB24, SDL_TEXTUREACCESS_STREAMING, sw * 2, 256 * 2);
+                    SDL_SetHint("SDL_RENDER_SCALE_QUALITY", S.smooth == 1 ? "1" : "0");
+                    side_w = sw;
+                }
+                static uint8_t side_rgb[2 * 320 * 2 * 256 * 3];
+                sides_render(S.widescreen, rgb, sw, side_rgb, (double)SDL_GetPerformanceCounter() / (double)SDL_GetPerformanceFrequency());
+                SDL_UpdateTexture(side_tex, NULL, side_rgb, sw * 2 * 3);
+                SDL_Rect sl = {0, 0, sw, 256}, sr = {sw, 0, sw, 256};
+                /* each side texture half is sw x 256 at 2x: left half holds the left side, right half the right */
+                sl.x = 0; sl.y = 0; sl.w = sw; sl.h = 512; sr.x = sw; sr.y = 0; sr.w = sw; sr.h = 512;
+                int pxw = dst.w * sw / 320;
+                SDL_Rect dl = {dst.x - pxw, dst.y, pxw, dst.h}, dr = {dst.x + dst.w, dst.y, pxw, dst.h};
+                SDL_RenderCopy(ren, side_tex, &sl, &dl);
+                SDL_RenderCopy(ren, side_tex, &sr, &dr);
+            }
             SDL_RenderCopy(ren, tex, NULL, &dst);
             uint64_t d1 = SDL_GetPerformanceCounter();
             SDL_RenderPresent(ren);                                  /* (may wait for vsync - not counted as drawing) */

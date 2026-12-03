@@ -6,11 +6,11 @@ typedef struct {
     int fullscreen;      /* 0 window, 1 fullscreen */
     int res_w, res_h;    /* 0,0 = desktop size (fullscreen) / default window size */
     int aspect;          /* 0 original 4:3, 1 stretch to fill, 2 integer scale (sharp, square pixels) */
-    int smooth;          /* 0 sharp (nearest), 1 smooth (linear), 2 pixel art (Scale4x upscaling) */
+    int smooth;          /* 0 sharp, 1 smooth (linear), 2 Scale4x, 3 Eagle, 4 CRT scanlines */
     int jump_button;     /* 0 up = jump (Amiga), 1 jump button */
     int sound;           /* 1 on */
     int lives;           /* 1 infinite lives */
-    int widescreen;      /* reserved: extended playfield (not available yet) */
+    int widescreen;      /* side fill on wide screens: 0 off, 1 decorative border, 2 extended scenery, 3 blurred mirror */
     int fps;             /* index into FPS_CHOICES: 0 = 50 Hz original ... last = match monitor */
     int motion;          /* 0 = off, 1 = frame blend, 2 = interpolate (in-between positions at 4x detail) */
 } Settings;

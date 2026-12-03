@@ -24,7 +24,8 @@ void settings_load(Settings *s, const char *path) {
         else if (!strcmp(k, "res_w")) s->res_w = v;
         else if (!strcmp(k, "res_h")) s->res_h = v;
         else if (!strcmp(k, "aspect")) s->aspect = (v >= 0 && v <= 2) ? v : 0;
-        else if (!strcmp(k, "smooth")) s->smooth = (v >= 0 && v <= 2) ? v : 0;
+        else if (!strcmp(k, "widescreen")) s->widescreen = (v >= 0 && v <= 3) ? v : 0;
+        else if (!strcmp(k, "smooth")) s->smooth = (v >= 0 && v <= 4) ? v : 0;
         else if (!strcmp(k, "jump_button")) s->jump_button = v != 0;
         else if (!strcmp(k, "sound")) s->sound = v != 0;
         else if (!strcmp(k, "lives")) s->lives = v != 0;
@@ -39,8 +40,8 @@ void settings_load(Settings *s, const char *path) {
 void settings_save(const Settings *s, const char *path) {
     FILE *f = ri_fopen(path, "w");
     if (!f) return;
-    fprintf(f, "version=3\nfullscreen=%d\nres_w=%d\nres_h=%d\naspect=%d\nsmooth=%d\njump_button=%d\nsound=%d\nlives=%d\nfps=%d\nmotion=%d\n",
-            s->fullscreen, s->res_w, s->res_h, s->aspect, s->smooth, s->jump_button, s->sound, s->lives, s->fps, s->motion);
+    fprintf(f, "version=3\nfullscreen=%d\nres_w=%d\nres_h=%d\naspect=%d\nsmooth=%d\njump_button=%d\nsound=%d\nlives=%d\nfps=%d\nmotion=%d\nwidescreen=%d\n",
+            s->fullscreen, s->res_w, s->res_h, s->aspect, s->smooth, s->jump_button, s->sound, s->lives, s->fps, s->motion, s->widescreen);
     fclose(f);
 }
 

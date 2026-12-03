@@ -41,6 +41,9 @@ jobs:
       - name: Build
         run: cmake --build out --config Release
 
+      - name: Speed test (synthetic, no game code)
+        run: out\Release\ri_bench.exe
+
       - name: Package
         shell: pwsh
         run: |

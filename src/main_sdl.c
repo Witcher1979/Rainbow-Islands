@@ -28,7 +28,10 @@
 
 static char SETTINGS_FILE[1100];
 
-static uint8_t rgb[320 * 256 * 3], rgb_prev[320 * 256 * 3], rgb_out[320 * 256 * 3];
+static uint8_t rgb[320 * 256 * 3], rgb_prev[320 * 256 * 3], rgb_out[320 * 256 * 3], rgb_diag[320 * 256 * 3];
+/* diagnostics (Home key toggles the overlay; figures are also written to ri_log.txt once a second) */
+static int diag_on; static FILE *diag_log; static int diag_lines;
+static char diag_text[8][64];
 static const char *pm_shot;                 /* test aid: capture the game menu (over a synthetic background) */
 static uint8_t test_bg[320 * 256 * 3];
 static void on_frame(int frame) { (void)frame; display_render(rgb); }
@@ -680,6 +683,20 @@ int main(int argc, char **argv) {
         const uint64_t game_ticks = freq / 50, present_ticks = freq / (uint64_t)hz;
         uint64_t acc = 0;
         int frames_run = 0, presents = 0; uint64_t stat_t0 = t_last, vs_t0 = t_last;
+        uint64_t emu_sum = 0, emu_max = 0, drw_sum = 0, drw_max = 0, late = 0;
+        {
+            char p[1100]; ri_path(p, sizeof p, "ri_log.txt");
+            if (!diag_log) diag_log = ri_fopen(p, "w");
+            if (diag_log) {
+                SDL_version v; SDL_GetVersion(&v);
+                SDL_RendererInfo ri; const char *rn = SDL_GetRendererInfo(ren, &ri) == 0 ? ri.name : "?";
+                int ww, wh; SDL_GetRendererOutputSize(ren, &ww, &wh);
+                fprintf(diag_log, "SDL %d.%d.%d  video %s  audio %s  renderer %s  output %dx%d  monitor %d Hz  target %d Hz  vsync %d  fullscreen %d  sound %s\n",
+                        v.major, v.minor, v.patch, SDL_GetCurrentVideoDriver() ? SDL_GetCurrentVideoDriver() : "?",
+                        SDL_GetCurrentAudioDriver() ? SDL_GetCurrentAudioDriver() : "none", rn, ww, wh, mon_hz, hz, vsync, S.fullscreen, adev ? "on" : "off");
+                fflush(diag_log);
+            }
+        }
         int playing = 1, paused = 0, pad_start_prev = 0, pad_back_prev = 0, open_menu = 0;
         while (playing) {
             SDL_Event ev;
@@ -692,6 +709,7 @@ int main(int argc, char **argv) {
                         fullscreen = !fullscreen; SDL_SetWindowFullscreen(win, fullscreen ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0); continue;
                     }
                     if (down && !ev.key.repeat && sc == 19) { paused = !paused; continue; }
+                    if (down && !ev.key.repeat && sc == 74) { diag_on = !diag_on; continue; }           /* Home: diagnostics */
                     if (down && !ev.key.repeat && sc == 69) {
                         jump_button = !jump_button; S.jump_button = jump_button; settings_save(&S, SETTINGS_FILE);
                         SDL_SetWindowTitle(win, jump_button ? "Rainbow Islands  [jump: button]" : "Rainbow Islands  [jump: up]");
@@ -751,7 +769,13 @@ int main(int argc, char **argv) {
                 int ran = 0;
                 acc += now - t_last;
                 if (acc > game_ticks * 5) acc = game_ticks * 5;         /* after a stall, don't fast-forward */
-                while (acc >= game_ticks) { memcpy(rgb_prev, rgb, sizeof rgb); AM.max_frames = AM.frame + 1; cpu_run(); acc -= game_ticks; ran++; }
+                if (acc >= game_ticks * 2) late++;                       /* we are behind by a whole frame or more */
+                while (acc >= game_ticks) {
+                    memcpy(rgb_prev, rgb, sizeof rgb); AM.max_frames = AM.frame + 1;
+                    uint64_t e0 = SDL_GetPerformanceCounter(); cpu_run(); uint64_t e1 = SDL_GetPerformanceCounter() - e0;
+                    emu_sum += e1; if (e1 > emu_max) emu_max = e1;
+                    acc -= game_ticks; ran++;
+                }
                 t = (double)acc / game_ticks;
                 frames_run += ran;
                 if (max_frames && AM.frame >= max_frames) { playing = 0; running = 0; }
@@ -760,19 +784,28 @@ int main(int argc, char **argv) {
             if (t < 0) t = 0; if (t > 1) t = 1;
 
             /* ---- compose and present ---- */
+            uint64_t d0 = SDL_GetPerformanceCounter();
             const uint8_t *show = rgb;
             if (blend && !paused) {
                 int w = (int)(t * 256);
                 for (int i = 0; i < (int)sizeof rgb; i++) rgb_out[i] = (uint8_t)((rgb_prev[i] * (256 - w) + rgb[i] * w) >> 8);
                 show = rgb_out;
             }
+            if (diag_on) {                                         /* overlay: dark box + figures */
+                memcpy(rgb_diag, show, sizeof rgb_diag);
+                for (int y = 2; y < 2 + 8 * 9 + 4; y++) for (int x = 2; x < 318; x++) { uint8_t *o = rgb_diag + (y * 320 + x) * 3; o[0] /= 4; o[1] /= 4; o[2] /= 4; }
+                for (int i = 0; i < 8; i++) font_draw(rgb_diag, 320, 256, 6, 5 + i * 9, diag_text[i], 255, 255, 160, 1);
+                show = rgb_diag;
+            }
             SDL_UpdateTexture(tex, NULL, show, 320 * 3);
             SDL_SetRenderDrawColor(ren, 0, 0, 0, 255);
             SDL_RenderClear(ren);
             SDL_Rect dst = game_rect(ren, S.aspect);
             SDL_RenderCopy(ren, tex, NULL, &dst);
-            SDL_RenderPresent(ren);
+            uint64_t d1 = SDL_GetPerformanceCounter();
+            SDL_RenderPresent(ren);                                  /* (may wait for vsync - not counted as drawing) */
             presents++;
+            drw_sum += d1 - d0; if (d1 - d0 > drw_max) drw_max = d1 - d0;
             if (vsync && presents == 30) {                         /* vsync not honoured? fall back to the timer */
                 uint64_t n3 = SDL_GetPerformanceCounter();
                 if (n3 - vs_t0 < present_ticks * 30 * 7 / 10) { vsync = 0; SDL_RenderSetVSync(ren, 0); t_present = n3; }
@@ -788,10 +821,26 @@ int main(int argc, char **argv) {
                     if (left_us > 2500) SDL_Delay((uint32_t)((left_us - 1500) / 1000));   /* sleep, then spin the rest */
                 }
             }
-            if (getenv("RI_FPS_STATS") && now - stat_t0 >= freq) {
-                fprintf(stderr, "presented %d fps, game %d fps (target %d / 50), audio queue %u samples, underruns %d\n",
-                        presents, frames_run, hz, adev ? SDL_GetQueuedAudioSize(adev) / 4 : 0, underruns);
-                presents = frames_run = 0; stat_t0 = now;
+            if (now - stat_t0 >= freq) {                               /* once a second: figures for overlay + log */
+                double us = 1e6 / (double)freq;
+                double emu_avg = frames_run ? emu_sum * us / frames_run : 0, drw_avg = presents ? drw_sum * us / presents : 0;
+                uint32_t q = adev ? SDL_GetQueuedAudioSize(adev) / 4 : 0;
+                snprintf(diag_text[0], 64, "GAME %d FPS  SCREEN %d FPS", frames_run, presents);
+                snprintf(diag_text[1], 64, "EMULATE %.2f MS AVG  %.2f MAX", emu_avg / 1000, emu_max * us / 1000);
+                snprintf(diag_text[2], 64, "DRAW %.2f MS AVG  %.2f MAX", drw_avg / 1000, drw_max * us / 1000);
+                snprintf(diag_text[3], 64, "LATE %d  (FRAME BUDGET 20 MS)", (int)late);
+                snprintf(diag_text[4], 64, "AUDIO %u MS QUEUED  DROPOUTS %d", q * 1000 / 44100, underruns);
+                snprintf(diag_text[5], 64, "MONITOR %d HZ  TARGET %d  VSYNC %s", mon_hz, hz, vsync ? "ON" : "OFF");
+                snprintf(diag_text[6], 64, "%s", S.fullscreen ? "FULLSCREEN" : "WINDOW");
+                snprintf(diag_text[7], 64, "HOME HIDES THIS");
+                if (diag_log && diag_lines < 900) {
+                    fprintf(diag_log, "t=%3ds game %d fps, screen %d fps, emulate avg %.2f max %.2f ms, draw avg %.2f max %.2f ms, late %d, audio %u ms, dropouts %d\n",
+                            diag_lines, frames_run, presents, emu_avg / 1000, emu_max * us / 1000, drw_avg / 1000, drw_max * us / 1000,
+                            (int)late, q * 1000 / 44100, underruns);
+                    fflush(diag_log); diag_lines++;
+                }
+                if (getenv("RI_FPS_STATS")) fprintf(stderr, "%s | %s | %s | %s | %s\n", diag_text[0], diag_text[1], diag_text[2], diag_text[3], diag_text[4]);
+                presents = frames_run = 0; emu_sum = emu_max = drw_sum = drw_max = late = 0; stat_t0 = now;
             }
         }
         if (adev) { SDL_CloseAudioDevice(adev); adev = 0; }

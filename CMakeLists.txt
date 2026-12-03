@@ -41,6 +41,10 @@ if(WIN32)
   target_link_libraries(ri_core PUBLIC comdlg32 winmm)
 endif()
 
+# synthetic speed test (no game code) - run by the CI workflow
+add_executable(ri_bench test/bench.c)
+target_link_libraries(ri_bench PRIVATE ri_core)
+
 # headless validator / batch runner (no SDL needed)
 add_executable(ri_headless src/main_headless.c)
 target_link_libraries(ri_headless PRIVATE ri_core)

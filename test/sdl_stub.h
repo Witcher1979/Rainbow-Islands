@@ -41,6 +41,10 @@ int SDL_RenderSetVSync(SDL_Renderer *, int); int SDL_GetCurrentDisplayMode(int, 
 SDL_DisplayMode *SDL_GetClosestDisplayMode(int, const SDL_DisplayMode *, SDL_DisplayMode *);
 char *SDL_GetBasePath(void); char *SDL_GetPrefPath(const char *, const char *); void SDL_free(void *);
 int SDL_ShowSimpleMessageBox(uint32_t, const char *, const char *, SDL_Window *);
+typedef struct { uint8_t major, minor, patch; } SDL_version;
+typedef struct { const char *name; uint32_t flags, num_texture_formats, texture_formats[16]; int max_texture_width, max_texture_height; } SDL_RendererInfo;
+void SDL_GetVersion(SDL_version *); int SDL_GetRendererInfo(SDL_Renderer *, SDL_RendererInfo *);
+const char *SDL_GetCurrentVideoDriver(void); const char *SDL_GetCurrentAudioDriver(void);
 void SDL_SetMainReady(void); int SDL_Init(uint32_t); const char *SDL_GetError(void); int SDL_SetHint(const char *, const char *);
 SDL_Window *SDL_CreateWindow(const char *, int, int, int, int, uint32_t);
 SDL_Renderer *SDL_CreateRenderer(SDL_Window *, int, uint32_t);

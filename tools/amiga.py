@@ -105,8 +105,9 @@ class Amiga:
         self.frame = 0
         self.last_e = 0
         self.kbq = []
-        self.copper_ev = []
+        self.cop_pc = 0; self.cop_line = 0; self.cop_wait = -1; self.cop_halt = True; self.cop_count = 0
         self.in_copper = False
+        self.copper_line = 0
         self.blitter = None
         self.display = None
         self.frame_start = 0
@@ -189,7 +190,8 @@ class Amiga:
             if self.blitter: self.blitter.run(self.custom)
             self.intreq |= 0x40
         if self.display and r in DISPLAY_REGS:
-            self.display.write((self.cpu.cycles - self.frame_start) // SCAN, r, v, self.dmacon)
+            line = self.copper_line if self.in_copper else (self.cpu.cycles - self.frame_start) // SCAN
+            self.display.write(line, r, v, self.dmacon)
 
     @staticmethod
     def setclr(cur, v):
@@ -231,35 +233,45 @@ class Amiga:
             if self.ciaa.tick(d): self.intreq |= 0x0008
             if self.ciab.tick(d): self.intreq |= 0x2000
 
-    def copper_frame(self, start_cycle):
-        """Run the COP1LC list for one frame: returns MOVEs as (cycle, reg, value), honouring WAIT lines,
-        COPJMP1/2 and pointer writes made by the list itself."""
-        ev = []
-        lc = {0x80: self.custom[0x40], 0x82: self.custom[0x41], 0x84: self.custom[0x42], 0x86: self.custom[0x43]}
-        ptr = lambda hi: ((lc[hi] << 16) | lc[hi + 2]) & 0x7fffe
-        pc = ptr(0x80)
-        line = 0
-        for _ in range(3000):
-            if pc >= CHIP - 4: break
+    # ----- copper: executed live, one instruction at a time, reading the list from memory as it goes -----
+    def copper_restart(self):
+        self.cop_pc = ((self.custom[0x80 >> 1] << 16) | self.custom[0x82 >> 1]) & 0x7fffe
+        self.cop_line = 0; self.cop_wait = -1; self.cop_halt = False; self.cop_count = 0
+
+    def copper_run(self):
+        now = (self.cpu.cycles - self.frame_start) // SCAN
+        while not self.cop_halt:
+            if self.cop_wait >= 0:
+                if now < self.cop_wait: return
+                self.cop_line = self.cop_wait; self.cop_wait = -1
+            if self.cop_count >= 3000 or self.cop_pc >= CHIP - 4:
+                self.cop_halt = True; return
+            self.cop_count += 1
+            pc = self.cop_pc
             w1 = self.mem[pc] << 8 | self.mem[pc + 1]; w2 = self.mem[pc + 2] << 8 | self.mem[pc + 3]
-            pc += 4
+            self.cop_pc = pc + 4
             if not w1 & 1:
                 reg = w1 & 0x1fe
                 if reg < 0x20 or (reg < 0x40 and not self.custom[0x2e >> 1] & 2):
-                    break                      # copper danger: real copper halts
-                if reg in lc: lc[reg] = w2
-                if reg == 0x08a: pc = ptr(0x84); continue
-                if reg == 0x088: pc = ptr(0x80); continue
-                ev.append((start_cycle + line * SCAN, reg, w2))
+                    self.cop_halt = True; return               # copper danger: real copper halts
+                if reg == 0x08a:
+                    self.cop_pc = ((self.custom[0x84 >> 1] << 16) | self.custom[0x86 >> 1]) & 0x7fffe; continue
+                if reg == 0x088:
+                    self.cop_pc = ((self.custom[0x80 >> 1] << 16) | self.custom[0x82 >> 1]) & 0x7fffe; continue
+                self.in_copper = True
+                self.copper_line = self.cop_line
+                self.creg_write(reg, w2)
+                self.in_copper = False
             else:
-                if w1 == 0xffff and w2 == 0xfffe: break
-                if w2 & 1: continue
+                if w1 == 0xffff and w2 == 0xfffe:
+                    self.cop_halt = True; return
+                if w2 & 1: continue                            # SKIP: treated as not skipping
                 l = w1 >> 8
-                if line > 0xff: l |= 0x100
-                if l < line: continue
-                line = l
-                if line >= 312: break
-        self.copper_ev = ev
+                if self.cop_line > 0xff: l |= 0x100
+                if l < self.cop_line: continue                 # already past: no wait
+                if l >= 312:
+                    self.cop_halt = True; return
+                self.cop_wait = l
 
     def vblank(self):
         if self.display and self.render_cb:
@@ -268,7 +280,7 @@ class Amiga:
             self.display.writes = []
         self.frame += 1
         self.frame_start = self.cpu.cycles
-        self.copper_frame(self.cpu.cycles)
+        self.copper_restart()
         self.intreq |= 0x0020
         self.ciaa.tod = (self.ciaa.tod + 1) & 0xffffff
         for ch in range(4):
@@ -322,12 +334,7 @@ class Amiga:
                 if script: script(self)
                 if verbose and self.frame % 50 == 0:
                     print('frame %d  instr %d  pc $%x  sr %04x  %.1fs' % (self.frame, cpu.icount, cpu.pc, cpu.get_sr(), time.time() - t0), flush=True)
-            ce = self.copper_ev
-            while ce and ce[0][0] <= cpu.cycles:
-                _, reg, val = ce.pop(0)
-                self.in_copper = True
-                self.creg_write(reg, val)
-                self.in_copper = False
+            self.copper_run()
             lvl = self.ipl()
             if lvl:
                 cpu.interrupt(lvl)

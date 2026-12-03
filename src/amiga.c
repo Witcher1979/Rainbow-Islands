@@ -31,8 +31,10 @@ AmigaState AM;                 /* public: frame, input, options */
 static const uint8_t *DISK; static size_t DISK_LEN;
 
 /* ---------------- copper event queue ---------------- */
-typedef struct { uint64_t cyc; uint16_t reg, val; } CopEv;
-static CopEv cop_ev[4096]; static int cop_n = 0, cop_i = 0;
+/* copper: executed live, one instruction at a time, reading the list from memory as it goes */
+static uint32_t cop_pc; static int cop_line, cop_wait = -1, cop_halt = 1, cop_count;
+static int64_t cop_now = -1;      /* while applying a copper write: its own time (cycles into the frame), else -1 */
+static uint32_t first_bp[4];      /* analysis: first BPLxPT value written by the copper this frame */
 
 /* ---------------- display write log ---------------- */
 typedef struct { int line; uint16_t reg, val; } DispW;
@@ -217,7 +219,7 @@ static void creg_write(int r, int v) {
     else if (r == 0x058) { if (AM.opt_blit) blit(); intreq |= 0x40; }
     if (AM.opt_audio && ((r >= 0x0a0 && r < 0x0e0) || r == 0x096)) audio_log(r, r == 0x096 ? dmacon : v);
     if (AM.opt_display && is_display_reg(r) && dw_n < 8192) {
-        dw[dw_n].line = (int)((CYCLES - frame_start) / SCAN); dw[dw_n].reg = (uint16_t)r;
+        dw[dw_n].line = cop_now >= 0 ? (int)(cop_now / SCAN) : (int)((CYCLES - frame_start) / SCAN); dw[dw_n].reg = (uint16_t)r;
         dw[dw_n].val = (uint16_t)(r == 0x096 ? dmacon : v); dw_n++;
     }
 }
@@ -262,31 +264,46 @@ void bus_wl(uint32_t a, uint32_t v) {
     bus_ww(a, v >> 16); bus_ww(a + 2, v & 0xffff);
 }
 
-/* ---------------- copper (port of copper_frame) ---------------- */
-static void copper_frame(uint64_t start) {
-    uint32_t lc80 = custom[0x40], lc82 = custom[0x41], lc84 = custom[0x42], lc86 = custom[0x43];
-    #define CPTR(h, l) ((((h) << 16) | (l)) & 0x7fffe)
-    uint32_t pc = CPTR(lc80, lc82); int line = 0;
-    cop_n = cop_i = 0;
-    for (int i = 0; i < 3000; i++) {
-        if (pc >= CHIP - 4) break;
+/* ---------------- copper (port of copper_restart / copper_run) ---------------- */
+static void copper_restart(void) {
+    cop_pc = (((uint32_t)custom[0x40] << 16) | custom[0x41]) & 0x7fffe;
+    cop_line = 0; cop_wait = -1; cop_halt = 0; cop_count = 0;
+}
+static void copper_run(void) {
+    int now = (int)((CYCLES - frame_start) / SCAN);
+    while (!cop_halt) {
+        if (cop_wait >= 0) {
+            if (now < cop_wait) return;
+            cop_line = cop_wait; cop_wait = -1;
+        }
+        if (cop_count >= 3000 || cop_pc >= CHIP - 4) { cop_halt = 1; return; }
+        cop_count++;
+        uint32_t pc = cop_pc;
         uint32_t w1 = MEM[pc] << 8 | MEM[pc + 1], w2 = MEM[pc + 2] << 8 | MEM[pc + 3];
-        pc += 4;
+        cop_pc = pc + 4;
         if (!(w1 & 1)) {
             int reg = w1 & 0x1fe;
-            if (reg < 0x20 || (reg < 0x40 && !(custom[0x2e >> 1] & 2))) break;
-            if (reg == 0x80) lc80 = w2; else if (reg == 0x82) lc82 = w2; else if (reg == 0x84) lc84 = w2; else if (reg == 0x86) lc86 = w2;
-            if (reg == 0x08a) { pc = CPTR(lc84, lc86); continue; }
-            if (reg == 0x088) { pc = CPTR(lc80, lc82); continue; }
-            if (cop_n < 4096) { cop_ev[cop_n].cyc = start + (uint64_t)line * SCAN; cop_ev[cop_n].reg = (uint16_t)reg; cop_ev[cop_n].val = (uint16_t)w2; cop_n++; }
+            if (reg < 0x20 || (reg < 0x40 && !(custom[0x2e >> 1] & 2))) { cop_halt = 1; return; }
+            if (reg == 0x08a) { cop_pc = (((uint32_t)custom[0x42] << 16) | custom[0x43]) & 0x7fffe; continue; }
+            if (reg == 0x088) { cop_pc = (((uint32_t)custom[0x40] << 16) | custom[0x41]) & 0x7fffe; continue; }
+            if (reg >= 0xe0 && reg < 0xf0) {
+                int pl = (reg - 0xe0) / 4;
+                if (!(first_bp[pl] & 0x80000000u)) {
+                    if (reg & 2) first_bp[pl] = (first_bp[pl] & 0xffff0000u) | w2 | 0x80000000u;
+                    else first_bp[pl] = (first_bp[pl] & 0xffff) | (w2 << 16);
+                }
+            }
+            cop_now = (int64_t)cop_line * SCAN;
+            creg_write(reg, (int)w2);
+            cop_now = -1;
         } else {
-            if (w1 == 0xffff && w2 == 0xfffe) break;
+            if (w1 == 0xffff && w2 == 0xfffe) { cop_halt = 1; return; }
             if (w2 & 1) continue;
-            int l = w1 >> 8;
-            if (line > 0xff) l |= 0x100;
-            if (l < line) continue;
-            line = l;
-            if (line >= 312) break;
+            int l = (int)(w1 >> 8);
+            if (cop_line > 0xff) l |= 0x100;
+            if (l < cop_line) continue;
+            if (l >= 312) { cop_halt = 1; return; }
+            cop_wait = l;
         }
     }
 }
@@ -366,7 +383,7 @@ typedef struct {
 } Voice;
 static Voice vc[4]; static int a_dmacon = 0; static double lp_l = 0, lp_r = 0;
 static void audio_log(int reg, int val) {
-    if (aw_n < 4096) { aw[aw_n].cyc = (int)(CYCLES - frame_start); aw[aw_n].reg = (uint16_t)reg; aw[aw_n].val = (uint16_t)val; aw_n++; }
+    if (aw_n < 4096) { aw[aw_n].cyc = cop_now >= 0 ? (int)cop_now : (int)(CYCLES - frame_start); aw[aw_n].reg = (uint16_t)reg; aw[aw_n].val = (uint16_t)val; aw_n++; }
 }
 static int8_t voice_fetch(Voice *v) {
     /* returns next signed sample byte, reloading the block from the latched registers at the end */
@@ -450,16 +467,11 @@ static void vblank(void) {
         if (AM.on_frame) AM.on_frame(AM.frame); else display_consume();
     }
     AM.frame++;
+    if (AM.displog)        /* previous frame: first BPL1PT..BPL4PT written by its copper list */
+        fprintf(AM.displog, "%d %x %x %x %x\n", AM.frame - 1, first_bp[0] & 0x7ffff, first_bp[1] & 0x7ffff, first_bp[2] & 0x7ffff, first_bp[3] & 0x7ffff);
+    memset(first_bp, 0, sizeof first_bp);
     frame_start = CYCLES;
-    copper_frame(CYCLES);
-    if (AM.displog) {      /* frame: BPL1PT..BPL4PT as written by this frame's copper list */
-        uint32_t bp[4] = {0, 0, 0, 0};
-        for (int i = 0; i < cop_n; i++) {
-            int r = cop_ev[i].reg;
-            if (r >= 0xe0 && r < 0xf0) { int pl = (r - 0xe0) / 4; if (r & 2) bp[pl] = (bp[pl] & 0xffff0000u) | cop_ev[i].val; else bp[pl] = (bp[pl] & 0xffff) | ((uint32_t)cop_ev[i].val << 16); }
-        }
-        fprintf(AM.displog, "%d %x %x %x %x\n", AM.frame, bp[0], bp[1], bp[2], bp[3]);
-    }
+    copper_restart();
     intreq |= 0x0020;
     ciaa.tod = (ciaa.tod + 1) & 0xffffff;
     for (int ch = 0; ch < 4; ch++) if ((dmacon & 0x200) && (dmacon & (1 << ch))) intreq |= 0x80 << ch;
@@ -481,7 +493,7 @@ int rt_end_batch(void) {
         vblank();
         if (AM.on_input) AM.on_input(AM.frame);
     }
-    while (cop_i < cop_n && cop_ev[cop_i].cyc <= CYCLES) { creg_write(cop_ev[cop_i].reg, cop_ev[cop_i].val); cop_i++; }
+    copper_run();
     int lvl = ipl();
     if (lvl && (lvl > IPL || lvl == 7)) {
         STOPPED = 0; exception(24 + lvl, PC); IPL = lvl; changed = 1;
@@ -519,7 +531,7 @@ static void put(Buf *b, const void *d, size_t n) {
 #define STATE_MAGIC 0x52494d31u      /* "RIM1" */
 size_t amiga_state_save(uint8_t **out) {
     Buf b = {0};
-    uint32_t magic = STATE_MAGIC, ver = 1, sizes = (uint32_t)(sizeof(CIA) << 16 | sizeof(Voice));
+    uint32_t magic = STATE_MAGIC, ver = 2, sizes = (uint32_t)(sizeof(CIA) << 16 | sizeof(Voice));
     PUT(magic); PUT(ver); PUT(sizes);
     PUT(D); PUT(A); PUT(PC); PUT(USP); PUT(SSP);
     PUT(XF); PUT(NF); PUT(ZF); PUT(VF); PUT(CF); PUT(SF); PUT(TF); PUT(IPL); PUT(STOPPED);
@@ -527,7 +539,7 @@ size_t amiga_state_save(uint8_t **out) {
     put(&b, MEM, CHIP);
     PUT(ciaa); PUT(ciab); PUT(custom); PUT(intena); PUT(intreq); PUT(dmacon); PUT(adkcon);
     PUT(last_e); PUT(next_vb); PUT(frame_start);
-    PUT(cop_n); PUT(cop_i); put(&b, cop_ev, sizeof(CopEv) * (size_t)cop_n);
+    PUT(cop_pc); PUT(cop_line); PUT(cop_wait); PUT(cop_halt); PUT(cop_count);
     PUT(dw_n); put(&b, dw, sizeof(DispW) * (size_t)dw_n); PUT(dregs); PUT(ddmacon);
     PUT(aw_n); put(&b, aw, sizeof(AudW) * (size_t)aw_n); PUT(vc); PUT(a_dmacon); PUT(lp_l); PUT(lp_r);
     PUT(AM.frame); PUT(AM.fire); PUT(AM.joy1);
@@ -540,14 +552,14 @@ int amiga_state_load(const uint8_t *data, size_t n) {
     Rd r = {data, n, 0, 0};
     uint32_t magic, ver, sizes;
     GET(magic); GET(ver); GET(sizes);
-    if (r.bad || magic != STATE_MAGIC || ver != 1 || sizes != (uint32_t)(sizeof(CIA) << 16 | sizeof(Voice))) return 0;
+    if (r.bad || magic != STATE_MAGIC || ver != 2 || sizes != (uint32_t)(sizeof(CIA) << 16 | sizeof(Voice))) return 0;
     GET(D); GET(A); GET(PC); GET(USP); GET(SSP);
     GET(XF); GET(NF); GET(ZF); GET(VF); GET(CF); GET(SF); GET(TF); GET(IPL); GET(STOPPED);
     GET(CYCLES); GET(ICOUNT); GET(BATCH); GET(OPT_LIVES); GET(OPT_ISLAND);
     get(&r, MEM, CHIP);
     GET(ciaa); GET(ciab); GET(custom); GET(intena); GET(intreq); GET(dmacon); GET(adkcon);
     GET(last_e); GET(next_vb); GET(frame_start);
-    GET(cop_n); GET(cop_i); if (cop_n < 0 || cop_n > 4096) return 0; get(&r, cop_ev, sizeof(CopEv) * (size_t)cop_n);
+    GET(cop_pc); GET(cop_line); GET(cop_wait); GET(cop_halt); GET(cop_count); if (cop_pc >= CHIP) return 0;
     GET(dw_n); if (dw_n < 0 || dw_n > 8192) return 0; get(&r, dw, sizeof(DispW) * (size_t)dw_n); GET(dregs); GET(ddmacon);
     GET(aw_n); if (aw_n < 0 || aw_n > 4096) return 0; get(&r, aw, sizeof(AudW) * (size_t)aw_n); GET(vc); GET(a_dmacon); GET(lp_l); GET(lp_r);
     GET(AM.frame); GET(AM.fire); GET(AM.joy1);
@@ -574,7 +586,7 @@ void amiga_init(const uint8_t *img, size_t img_len, const uint8_t *disk, size_t 
     memset(custom, 0, sizeof custom);
     intena = 0x4000; intreq = 0; dmacon = 0x0200; adkcon = 0;
     last_e = 0; next_vb = FRAME; frame_start = 0;
-    cop_n = cop_i = 0; dw_n = 0; memset(dregs, 0, sizeof dregs); ddmacon = 0;
+    cop_pc = 0; cop_line = 0; cop_wait = -1; cop_halt = 1; cop_count = 0; memset(first_bp, 0, sizeof first_bp); dw_n = 0; memset(dregs, 0, sizeof dregs); ddmacon = 0;
     aw_n = 0; memset(vc, 0, sizeof vc); a_dmacon = 0; lp_l = lp_r = 0;
     memset(D, 0, sizeof D); memset(A, 0, sizeof A);
     XF = NF = ZF = VF = CF = TF = STOPPED = 0; CYCLES = ICOUNT = 0; INTERP_COUNT = 0; BATCH = 0;

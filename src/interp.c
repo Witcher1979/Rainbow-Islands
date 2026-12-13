@@ -306,7 +306,6 @@ int rt_interpret(void) {
         if (a == 0x2948u) { rt_hle_disk_read(); PC = pop32(); continue; }
         if (a == 0x2a40u) { rt_hle_disk_write(); PC = pop32(); continue; }
         if (a == 0xc536u && OPT_ISLAND >= 0) rt_island_hook();
-        if (RT_SOUND_HOOK && (a == 0x356eu || a == 0x3586u || a == 0x36feu || a == 0x33f6u)) RT_SOUND_HOOK(a);
         CYCLES += 4; ICOUNT++;
         exec1();
         INTERP_COUNT++;

@@ -156,9 +156,6 @@ extern int RT_BATCH;                /* instructions between hardware/interrupt c
 extern uint8_t *EXECUTED;          /* one byte per image byte */
 extern uint32_t IMG_BASE, IMG_END;
 extern int OPT_ISLAND, OPT_LIVES;
-/* observer called when the game's sound driver reaches $356e (song request, d0), $3586 (song accepted, d0), $36fe (start a sound on a voice,
-   a4) or $33f6 (all voices stopped). It only reads state: the game is not changed. */
-extern void (*RT_SOUND_HOOK)(uint32_t pc);
 void rt_island_hook(void);
 int cpu_run(void);                 /* translated code entry (generated) */
 int rt_is_translated(uint32_t pc); /* generated */

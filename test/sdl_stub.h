@@ -31,7 +31,6 @@ int SDL_SetTextureScaleMode(SDL_Texture *, SDL_ScaleMode); int SDL_SetRenderTarg
 #define SDL_CONTROLLERDEVICEADDED 0x653
 #define SDL_DROPFILE 0x1000
 #define SDL_MESSAGEBOX_ERROR 0x10
-#define SDL_MESSAGEBOX_WARNING 0x20
 typedef uint32_t SDL_AudioDeviceID;
 typedef struct { int freq; uint16_t format; uint8_t channels, silence; uint16_t samples, padding; uint32_t size; void (*callback)(void *, uint8_t *, int); void *userdata; } SDL_AudioSpec;
 SDL_AudioDeviceID SDL_OpenAudioDevice(const char *, int, const SDL_AudioSpec *, SDL_AudioSpec *, int);

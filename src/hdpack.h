@@ -54,9 +54,6 @@ const HdImg *hd_auto_find(char kind, uint64_t key, int *known);   /* known = 1: 
 const HdImg *hd_auto_make(char kind, uint64_t key, const uint8_t *rgba, int cw, int ch, int border);
 void hd_auto_clear(void);
 
-/* raw deflate (as in ZIP files) */
-uint8_t *ri_inflate(const uint8_t *in, size_t n, size_t *outn);
-
 /* PNG (8-bit; grey, RGB, palette incl. 1/2/4-bit, grey+alpha, RGBA) */
 uint8_t *png_read_rgba(const char *path, int *w, int *h);
 int png_write_rgba(const char *path, int w, int h, const uint8_t *rgba);

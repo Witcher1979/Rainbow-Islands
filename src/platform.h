@@ -16,7 +16,6 @@ int   ri_list_dir(const char *dir, void (*fn)(const char *name, void *ctx), void
 /* Native "open file" dialog for a .lha. Returns 1 and fills out (UTF-8) if the user picked a file.
    Returns 0 on cancel or where no native dialog exists (drag-and-drop / command line are used instead). */
 int   ri_pick_lha(char *out, size_t n);
-int   ri_pick_zip(char *out, size_t n);         /* the arcade ROM set (rbisland.zip) */
 
 /* 1 = request 1 ms timer/sleep precision (Windows timeBeginPeriod), 0 = release it. No-op elsewhere. */
 void  ri_timer_precise(int on);

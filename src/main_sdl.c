@@ -25,8 +25,6 @@
 #include "install.h"
 #include "smooth.h"
 #include "hdpack.h"
-#include "music.h"
-#include "arcade.h"
 #include "gpu.h"
 #include "secrets.h"
 #include <time.h>
@@ -52,12 +50,8 @@ static SDL_AudioDeviceID adev;
 #define AUDIO_TARGET (882 * 4)               /* samples queued we aim for: ~80 ms */
 static double DRC_MAX = 0.005;               /* max resampling (0.5 %, inaudible) */
 static int underruns;
-static void on_audio(const int16_t *lr_in, int n) {
+static void on_audio(const int16_t *lr, int n) {
     if (!adev) return;
-    static int16_t lr[2 * 2048];
-    if (n > 2048) n = 2048;
-    memcpy(lr, lr_in, (size_t)n * 4);
-    music_mix(lr, n, 44100);                     /* arcade music (MUSIC: ARCADE) */
     uint32_t q = SDL_GetQueuedAudioSize(adev) / 4;
     if (q == 0) underruns++;
     double err = ((double)AUDIO_TARGET - (double)q) / AUDIO_TARGET;     /* >0: buffer low -> make more */
@@ -265,38 +259,12 @@ static void hd_reload(void) {
     ri_path(p, sizeof p, "hd_palettes.txt"); hd_palette_file(p);   /* colours learned on earlier runs: fades look right at once */
 }
 
-/* ------------------------------------------------------------------ arcade music */
-/* The arcade sound program: kept as arcade_sound.bin once found; otherwise from rbisland.zip next to the game,
-   or (ask = 1) picked by the player. Returns 1 when it is ready. */
-static char arcade_zip_arg[1100];
-static int arcade_find(int ask) {
-    if (arcade_ready()) return 1;
-    char p[1100], e[600];
-    ri_path(p, sizeof p, "arcade_sound.bin");
-    FILE *f = ri_fopen(p, "rb");
-    if (f) {
-        static uint8_t rom[0x10000]; size_t n = fread(rom, 1, sizeof rom, f); fclose(f);
-        if (arcade_load_rom(rom, n)) return 1;
-    }
-    char zp[1100] = "";
-    if (arcade_zip_arg[0]) snprintf(zp, sizeof zp, "%s", arcade_zip_arg);
-    else { ri_path(zp, sizeof zp, "rbisland.zip"); if (!ri_exists(zp)) { zp[0] = 0; if (ask && !ri_pick_zip(zp, sizeof zp)) zp[0] = 0; } }
-    if (!zp[0]) return 0;
-    if (!arcade_load_zip(zp, e, sizeof e)) {
-        SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_WARNING, "Rainbow Islands", e, NULL);
-        return 0;
-    }
-    size_t n; uint8_t *rom = zip_read(zp, "b22-14.43", &n);           /* keep just the sound program */
-    if (rom) { FILE *o = ri_fopen(p, "wb"); if (o) { fwrite(rom, 1, n, o); fclose(o); } free(rom); }
-    return 1;
-}
-
 /* ------------------------------------------------------------------ menu */
 #define MW 480
 #define MH 270
 static uint8_t mbuf[MW * MH * 3];
 
-enum { M_DISPLAY, M_RES, M_ASPECT, M_FILTER, M_HDART, M_SHADER, M_FPS, M_MOTION, M_RUNAHEAD, M_WIDE, M_JUMP, M_SOUND, M_MUSIC, M_LIVES, M_START, M_QUIT, M_COUNT };
+enum { M_DISPLAY, M_RES, M_ASPECT, M_FILTER, M_HDART, M_SHADER, M_FPS, M_MOTION, M_RUNAHEAD, M_WIDE, M_JUMP, M_SOUND, M_LIVES, M_START, M_QUIT, M_COUNT };
 
 static void menu_value(const Settings *s, int item, char *out, size_t n) {
     switch (item) {
@@ -325,13 +293,12 @@ static void menu_value(const Settings *s, int item, char *out, size_t n) {
                    snprintf(out, n, "%s", W[s->widescreen >= 0 && s->widescreen < 4 ? s->widescreen : 0]); break; }
     case M_JUMP: snprintf(out, n, "%s", s->jump_button ? "JUMP BUTTON (B / X)" : "UP = JUMP (AMIGA)"); break;
     case M_SOUND: snprintf(out, n, "%s", s->sound ? "ON" : "OFF"); break;
-    case M_MUSIC: snprintf(out, n, "%s", s->music ? "ARCADE" : "AMIGA"); break;
     case M_LIVES: snprintf(out, n, "%s", s->lives ? "ON" : "OFF"); break;
     default: out[0] = 0;
     }
 }
 static const char *LABELS[M_COUNT] = {"DISPLAY", "RESOLUTION", "PICTURE", "FILTER", "HD ART", "GPU SHADER", "FRAME RATE", "SMOOTH MOTION", "RUN-AHEAD", "WIDESCREEN PLAYFIELD",
-                                      "JUMP", "SOUND", "MUSIC", "INFINITE LIVES", "START GAME", "QUIT"};
+                                      "JUMP", "SOUND", "INFINITE LIVES", "START GAME", "QUIT"};
 static const char *HELP[M_COUNT] = {
     "WINDOWED OR FULLSCREEN", "SCREEN OR WINDOW SIZE", "HOW THE 4:3 PICTURE FILLS THE SCREEN",
     "SCALE4X / EAGLE ROUND EDGES AT 4X; CRT ADDS SCANLINES; SHARP = SQUARE PIXELS",
@@ -339,7 +306,7 @@ static const char *HELP[M_COUNT] = {
     "DRAWN ON THE GRAPHICS CARD: CLEAN SCALING OR A CRT MONITOR LOOK (OPENGL)", "GAME RUNS AT 50 HZ. MATCH MONITOR IS SMOOTHEST; 50 IN FULLSCREEN USES A 50 HZ MODE",
     "INTERPOLATE DRAWS IN-BETWEEN POSITIONS (4X DETAIL); BLEND CROSS-FADES",
     "SHOWS THE GAME ONE FRAME AHEAD SO CONTROLS RESPOND SOONER", "FILLS THE SIDES OF A WIDE SCREEN (THE LEVEL ITSELF IS 320 PIXELS WIDE)",
-    "UP JUMPS AS ON THE AMIGA, OR USE A JUMP BUTTON", "", "ARCADE = THE ARCADE SOUNDTRACK, FROM YOUR RBISLAND.ZIP (ASKED FOR ONCE)", "", "PRESS ENTER OR A TO PLAY", ""};
+    "UP JUMPS AS ON THE AMIGA, OR USE A JUMP BUTTON", "", "", "PRESS ENTER OR A TO PLAY", ""};
 
 static void menu_draw(const Settings *s, int sel) {
     for (int y = 0; y < MH; y++)
@@ -355,7 +322,7 @@ static void menu_draw(const Settings *s, int sel) {
     font_draw(mbuf, MW, MH, (MW - font_width(t1, 3)) / 2, 14, t1, 255, 255, 255, 3);
     const char *t2 = "NATIVE PC VERSION - SETTINGS";
     font_draw(mbuf, MW, MH, (MW - font_width(t2, 1)) / 2, 64, t2, 170, 190, 230, 1);
-    int y0 = 76;
+    int y0 = 80;
     for (int i = 0; i < M_COUNT; i++) {
         int y = y0 + i * 10 + (i >= M_START ? 4 : 0);
         int disabled = 0;
@@ -391,7 +358,6 @@ static void menu_change(Settings *s, int item, int dir) {
     case M_WIDE: s->widescreen = (s->widescreen + 4 + dir) % 4; break;
     case M_JUMP: s->jump_button = !s->jump_button; break;
     case M_SOUND: s->sound = !s->sound; break;
-    case M_MUSIC: if (!s->music) s->music = arcade_find(1); else s->music = 0; break;
     case M_LIVES: s->lives = !s->lives; break;
     }
 }
@@ -748,8 +714,6 @@ int main(int argc, char **argv) {
                 uint8_t *o = test_bg + (y * 320 + x) * 3; o[0] = (uint8_t)(x * 255 / 320); o[1] = (uint8_t)(y * 255 / 256); o[2] = 160;
             }
         }
-        else if (argv[i][0] != '-' && strlen(argv[i]) > 4 && (!strcmp(argv[i] + strlen(argv[i]) - 4, ".zip") || !strcmp(argv[i] + strlen(argv[i]) - 4, ".ZIP")))
-            snprintf(arcade_zip_arg, sizeof arcade_zip_arg, "%s", argv[i]);   /* the arcade ROM set dropped on the exe */
         else if (argv[i][0] != '-') install_src = argv[i];     /* a .lha dropped on the exe, or given as an argument */
     }
 #ifndef _WIN32
@@ -774,7 +738,6 @@ int main(int argc, char **argv) {
     Settings S; settings_default(&S); settings_load(&S, SETTINGS_FILE);
     if (hd_dump_dir && !hd_dump_open(hd_dump_dir)) fprintf(stderr, "HD dump: cannot write to %s\n", hd_dump_dir);
     if (o_lives) S.lives = 1;
-    if (arcade_zip_arg[0] && arcade_find(0)) { S.music = 1; settings_save(&S, SETTINGS_FILE); }   /* rbisland.zip dropped on the exe: arcade music on */
     if (o_jump) S.jump_button = 1;
     if (o_nosound) S.sound = 0;
     if (o_full) S.fullscreen = 1;
@@ -857,8 +820,6 @@ int main(int argc, char **argv) {
             }
         }
         amiga_init(img, il, disk, dl);       /* fresh machine each time the game is started */
-        if (S.music && !arcade_find(0)) S.music = 0;
-        music_install(); music_set_arcade(S.music);
 
         /* ---- presentation rate: the game always ticks at 50 Hz; the screen refreshes at 'hz' ---- */
         SDL_DisplayMode cur; int mon_hz = 60;

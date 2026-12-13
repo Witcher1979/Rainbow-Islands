@@ -17,7 +17,6 @@ int RT_BATCH = 200;
 uint8_t *EXECUTED;
 uint32_t IMG_BASE = 0x1000, IMG_END;
 int OPT_ISLAND = -1, OPT_LIVES = 0;
-void (*RT_SOUND_HOOK)(uint32_t pc);
 
 #define FRAME 141800
 #define SCAN (FRAME / 313)
@@ -389,12 +388,8 @@ typedef struct {
     uint32_t pt; uint32_t left;          /* playback pointer / words left in current block */
     double phase; int on; int8_t s0, s1; int byte;   /* phase within current byte, current/next sample */
 } Voice;
-static Voice vc[4]; static int a_dmacon = 0;
-static double lp_l = 0, lp_r = 0;
-uint8_t AUDIO_MUTE;                  /* Paula channels left out of the mix (arcade music mode: Amiga music notes) */
-void (*AUDIO_WRITE_HOOK)(int reg, int val);   /* analysis: every Paula register write */
+static Voice vc[4]; static int a_dmacon = 0; static double lp_l = 0, lp_r = 0;
 static void audio_log(int reg, int val) {
-    if (AUDIO_WRITE_HOOK) AUDIO_WRITE_HOOK(reg, val);
     if (aw_n < 4096) { aw[aw_n].cyc = cop_now >= 0 ? (int)cop_now : (int)(CYCLES - frame_start); aw[aw_n].reg = (uint16_t)reg; aw[aw_n].val = (uint16_t)val; aw_n++; }
 }
 static int8_t voice_fetch(Voice *v) {
@@ -437,7 +432,7 @@ void audio_render(int16_t *out, int n, int hz) {
             uint32_t per = v->per < 124 ? 124 : v->per;
             double step = PAULA_CLOCK / per / hz;          /* source samples per output sample */
             double s = v->s0 + (v->s1 - v->s0) * v->phase;  /* linear interpolation */
-            if (!(AUDIO_MUTE >> ch & 1)) mix[(ch == 0 || ch == 3) ? 0 : 1] += s * v->vol;
+            mix[(ch == 0 || ch == 3) ? 0 : 1] += s * v->vol;
             v->phase += step;
             while (v->phase >= 1.0) { v->phase -= 1.0; v->s0 = v->s1; v->s1 = voice_fetch(v); }
         }
@@ -627,9 +622,7 @@ void amiga_run_ahead(void) {
     int16_t audio[2 * 2048]; memcpy(audio, AM.audio, sizeof audio);
     AM.on_audio = NULL; AM.on_input = NULL;
     if (AM.smooth_capture) smooth_spec_begin();
-    extern int RT_SPECULATIVE; RT_SPECULATIVE = 1;
     AM.max_frames = AM.frame + 1; cpu_run();
-    RT_SPECULATIVE = 0;
     smooth_use(0);
     amiga_state_load(snap, n); free(snap);
     AM.on_audio = aud; AM.on_input = inp; AM.kb_n = kb_n; AM.kb_i = kb_i; memcpy(AM.kbq, kbq, sizeof kbq);

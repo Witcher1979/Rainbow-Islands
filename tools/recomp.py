@@ -491,6 +491,7 @@ def main():
             body.append('L_%x: PRO(0x%xu); rt_hle_disk_write(); PC = pop32(); goto dispatch;' % (a, a)); continue
         pre = ''
         if a == 0xc536: pre = 'if (OPT_ISLAND >= 0) rt_island_hook(); '
+        if a in (0x356e, 0x3586, 0x36fe, 0x33f6): pre = 'if (RT_SOUND_HOOK) RT_SOUND_HOOK(0x%xu); ' % a
         if a == 0x1de66:     # trainer: two NOPs when infinite lives is enabled
             body.append('L_%x: if (OPT_LIVES) { PRO(0x1de66u); INS(); goto L_lives2; }' % a)
             body.append('  PRO(0x%xu); INS(); { %s }' % (a, ' '.join(lines)))

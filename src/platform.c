@@ -54,6 +54,18 @@ int ri_list_dir(const char *dir, void (*fn)(const char *name, void *ctx), void *
     FindClose(h); return 0;
 }
 
+static int pick(char *out, size_t n, const wchar_t *filter, const wchar_t *title) {
+    wchar_t file[1024] = L"";
+    OPENFILENAMEW ofn;
+    memset(&ofn, 0, sizeof ofn);
+    ofn.lStructSize = sizeof ofn; ofn.lpstrFilter = filter; ofn.lpstrFile = file; ofn.nMaxFile = 1024; ofn.lpstrTitle = title;
+    ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_HIDEREADONLY | OFN_NOCHANGEDIR;
+    if (!GetOpenFileNameW(&ofn)) return 0;
+    return WideCharToMultiByte(CP_UTF8, 0, file, -1, out, (int)n, NULL, NULL) > 0;
+}
+int ri_pick_zip(char *out, size_t n) {
+    return pick(out, n, L"Arcade ROM set (*.zip)\0*.zip;*.ZIP\0All files (*.*)\0*.*\0", L"Select the arcade Rainbow Islands ROM set (rbisland.zip) for the arcade music");
+}
 int ri_pick_lha(char *out, size_t n) {
     wchar_t file[1024] = L"";
     OPENFILENAMEW ofn;
@@ -83,5 +95,6 @@ int ri_rename(const char *a, const char *b) { return rename(a, b); }
 int ri_remove(const char *p) { return remove(p); }
 int ri_exists(const char *p) { return access(p, F_OK) == 0; }
 int ri_pick_lha(char *out, size_t n) { (void)out; (void)n; return 0; }
+int ri_pick_zip(char *out, size_t n) { (void)out; (void)n; return 0; }
 void ri_timer_precise(int on) { (void)on; }
 #endif

@@ -1,6 +1,7 @@
 /* Save slots: saves/slot01.sav ... slot10.sav
    format: "RISLOT1\0" | int64 unix time | int32 frame | int32 island | 160x128 RGB thumbnail | uint32 n | snapshot */
 #include "saves.h"
+#include "music.h"
 #include "amiga.h"
 #include "platform.h"
 #include <stdio.h>
@@ -60,5 +61,6 @@ int slot_load(int slot) {
     fclose(f);
     ok = ok && amiga_state_load(snap, len);
     free(snap);
+    if (ok) music_after_load();            /* arcade music: the song of the loaded moment */
     return ok;
 }

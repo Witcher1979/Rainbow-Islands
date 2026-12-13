@@ -249,9 +249,8 @@ static int inflate_block(Inf *s, const Huff *lt, const Huff *dt) {
         }
     }
 }
-static uint8_t *inflate_zlib(const uint8_t *in, size_t n, size_t *outn) {
-    if (n < 2 || (in[0] & 15) != 8 || ((in[0] << 8) | in[1]) % 31) return NULL;
-    Inf s; memset(&s, 0, sizeof s); s.in = in + 2; s.n = n - 2;
+static uint8_t *inflate_raw(const uint8_t *in, size_t n, size_t *outn) {
+    Inf s; memset(&s, 0, sizeof s); s.in = in; s.n = n;
     int last;
     do {
         last = getbit(&s, 1); int type = getbit(&s, 2);
@@ -299,6 +298,12 @@ static uint8_t *inflate_zlib(const uint8_t *in, size_t n, size_t *outn) {
     if (s.err) { free(s.out); return NULL; }
     *outn = s.on; return s.out;
 }
+
+static uint8_t *inflate_zlib(const uint8_t *in, size_t n, size_t *outn) {
+    if (n < 2 || (in[0] & 15) != 8 || ((in[0] << 8) | in[1]) % 31) return NULL;
+    return inflate_raw(in + 2, n - 2, outn);
+}
+uint8_t *ri_inflate(const uint8_t *in, size_t n, size_t *outn) { return inflate_raw(in, n, outn); }
 
 uint8_t *png_read_rgba(const char *path, int *pw, int *ph) {
     FILE *f = ri_fopen(path, "rb"); if (!f) return NULL;

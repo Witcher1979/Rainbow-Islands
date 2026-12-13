@@ -5,6 +5,8 @@
 #include "amiga.h"
 #include "smooth.h"
 #include "hdpack.h"
+#include "music.h"
+#include "arcade.h"
 extern int SM_SHOWN_BUFFER, SM_MIXED_BUFFERS;
 #include <string.h>
 
@@ -31,7 +33,10 @@ uint32_t WATCH_LO, WATCH_HI; static int watch_from;
 void watch_hit(uint32_t a, uint32_t v, int sz) { if (AM.frame >= watch_from) fprintf(stderr, "W f%d pc %06x a %06x v %x sz %d\n", AM.frame, PC, a, v, sz); }
 #endif
 static FILE *wav; static uint32_t wav_frames;
-static void on_audio(const int16_t *lr, int n) { fwrite(lr, 4, (size_t)n, wav); wav_frames += (uint32_t)n; }
+static void on_audio(const int16_t *lr, int n) {
+    static int16_t mixed[2 * 4096]; memcpy(mixed, lr, (size_t)n * 4); music_mix(mixed, n, 44100);
+    fwrite(mixed, 4, (size_t)n, wav); wav_frames += (uint32_t)n;
+}
 static void wav_header(FILE *f, uint32_t frames) {
     uint32_t data = frames * 4, riff = 36 + data, fmt = 16, rate = 44100, brate = 44100 * 4;
     uint16_t pcm = 1, ch = 2, align = 4, bits = 16;
@@ -44,7 +49,22 @@ static const char *rdir; static int r_every = 50, r_from = 0;
 static uint8_t rgb[320 * 256 * 3];
 static long hr_checked, hr_lines, hr_bad;
 static const char *hd_dir; static int hd_mode; static double hd_phase = -1;     /* --hd-pack / --hd-dump / --hd-render */
+static FILE *notelog;
+extern void (*AUDIO_WRITE_HOOK)(int reg, int val);
+static void audlog(int reg, int val) { if (notelog && reg >= 0xa0 && reg < 0xe0 && (reg & 15) == 6) fprintf(notelog, "P %d %d %d\n", AM.frame, (reg - 0xa0) >> 4, val); }
+static void songlog(uint32_t pc) {
+    if (notelog && pc == 0x36feu) {
+        uint32_t ret = (uint32_t)(MEM[A[7] & 0x7ffff] << 24 | MEM[(A[7] + 1) & 0x7ffff] << 16 | MEM[(A[7] + 2) & 0x7ffff] << 8 | MEM[(A[7] + 3) & 0x7ffff]);
+        int voice = (int)((A[4] - (A[5] + 1878)) / 0x6a);
+        uint32_t a4 = A[4] & 0x7ffff; int dma = MEM[a4 + 96] << 8 | MEM[a4 + 97];
+        fprintf(notelog, "N %d %d %d %x %d\n", AM.frame, voice, dma, ret, D[0] & 0xffff);
+    }
+    if (pc == 0x356eu) fprintf(stderr, "frame %d: song request %d (a5 %06x, island %d)\n", AM.frame, D[0] & 0xff, A[5], amiga_island());
+    if (pc == 0x33f6u) fprintf(stderr, "frame %d: all sound stopped\n", AM.frame);
+}
+static int song_at = -1, song_no;           /* --song N@F (analysis only: changes the game) */
 static void on_frame(int frame) {
+    if (frame == song_at) { uint32_t a = (A[5] + 1870) & 0xffffff; MEM[a] = 0; MEM[a + 1] = (uint8_t)song_no; fprintf(stderr, "song %d requested at frame %d (a5 %06x)\n", song_no, frame, A[5]); }
     if (hd_mode) {                              /* the 4x renderer every frame (exact picture, no in-between) */
         static uint8_t *hd4; if (!hd4) hd4 = malloc(1280 * 1024 * 3);
         display_render(rgb);
@@ -138,6 +158,8 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--hd-pack")) { int k = hd_open(argv[++i]); HD_PACK = 1; hd_mode = 1; printf("HD pack: %d pictures\n", k); }
         else if (!strcmp(argv[i], "--hd-dump")) { hd_dump_open(argv[++i]); hd_mode = 1; }
         else if (!strcmp(argv[i], "--hd-render")) { hd_dir = argv[++i]; hd_mode = 1; }
+        else if (!strcmp(argv[i], "--arcade-music")) { char e[300]; if (!arcade_load_zip(argv[++i], e, sizeof e)) { fprintf(stderr, "%s\n", e); return 1; } music_install(); music_set_arcade(1); }
+        else if (!strcmp(argv[i], "--song")) { sscanf(argv[++i], "%d@%d", &song_no, &song_at); }
         else if (!strcmp(argv[i], "--hd-auto")) { HD_AUTO = 1; hd_mode = 1; }
         else if (!strcmp(argv[i], "--hd-palettes")) hd_palette_file(argv[++i]);
         else if (!strcmp(argv[i], "--hd-auto-budget")) SM_AUTO_BUDGET = atol(argv[++i]);
@@ -158,6 +180,8 @@ int main(int argc, char **argv) {
         }
         fclose(f);
     }
+    if (getenv("RI_SONGLOG")) RT_SOUND_HOOK = songlog;
+    if (getenv("RI_NOTELOG")) { notelog = fopen(getenv("RI_NOTELOG"), "w"); RT_SOUND_HOOK = songlog; AUDIO_WRITE_HOOK = audlog; }
     if (hd_mode) { AM.smooth_capture = 1; AM.opt_blit = 1; AM.opt_display = 1; }
     AM.on_input = on_input;
     AM.on_frame = on_frame;

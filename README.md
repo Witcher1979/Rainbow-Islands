@@ -173,6 +173,19 @@ Checks (`ri_headless ... --hd-dump DIR`, `--hd-pack DIR`, `--hd-render DIR`, `--
 an identity pack (every original enlarged 4x with nearest neighbour) reproduces the normal 4x picture
 pixel for pixel – 364 frames on islands 1, 3 and 6, fades included – and an empty pack changes nothing.
 
+## Arcade music (MUSIC: AMIGA / ARCADE)
+**MUSIC: ARCADE** in the settings plays the original arcade soundtrack instead of the Amiga music; sound
+effects stay Amiga. It needs the arcade ROM set, `rbisland.zip` (the MAME set): choose ARCADE and pick the
+file once (or drop it on the exe, or put it next to the game). Only the sound program (`b22-14.43`, 64 KB) is
+used and kept as `arcade_sound.bin`; nothing from it is built into the exe.
+
+How: the arcade sound board is emulated (Z80 CPU at 4 MHz running the arcade sound program, YM2151 FM chip,
+PC060HA command latch). The Amiga game is left exactly as it is (byte-identical runs with either setting,
+run-ahead included); its sound driver is only watched. When it starts a song, the matching arcade tune is
+started, and Paula channels playing Amiga music notes are left out of the mix while sound effects still play.
+The Amiga songs were matched to arcade tunes by comparing the notes both play (`src/music.c` has the table);
+the game's music volume (fades, pause) is followed. Doh's Island has no music on the Amiga, so none plays there.
+
 ## Roadmap: HD renderer and true high-refresh motion
 `ri_headless --blitlog FILE --displog FILE` records every blitter operation and the display's bitplane
 pointers; `tools/blitstats.py` summarises them (metadata only). Findings so far (Insect Island, 1,500 frames):
@@ -205,6 +218,7 @@ instructions were interpreted; adding new traces to `coverage/` and rerunning `b
 | `tools/recomp.py` | the 68000 → C translator |
 | `src/m68k_rt.h` | CPU state + instruction semantics used by generated code |
 | `src/amiga.c` | memory bus, custom chips, copper, CIAs, blitter, display, Paula sound, disk |
+| `src/arcade.c`, `src/z80.c`, `src/ym2151.c`, `src/music.c` | arcade sound board and the MUSIC: ARCADE option |
 | `src/hdpack.c` | HD art pack: hashing, lookup, PNG read/write, dumping originals |
 | `tools/hd_pack.py` | starter pack (smooth 4x upscale) and contact sheets from a dump |
 | `src/interp.c` | 68000 interpreter for code without a translation |

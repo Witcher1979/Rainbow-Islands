@@ -32,7 +32,7 @@ else()
   list(APPEND CORE_SRC src/core_interp_only.c)
 endif()
 
-add_library(ri_core STATIC ${CORE_SRC} src/saves.c src/platform.c src/install.c src/smooth.c src/hdpack.c)
+add_library(ri_core STATIC ${CORE_SRC} src/saves.c src/platform.c src/install.c src/smooth.c src/hdpack.c src/music.c src/arcade.c src/z80.c src/ym2151.c)
 target_include_directories(ri_core PUBLIC src)
 if(NOT MSVC)
   target_link_libraries(ri_core PUBLIC m)

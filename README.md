@@ -1,13 +1,21 @@
 # Rainbow Islands – native build (static recompilation)
 
 A native PC version of the Amiga game, built from **your own copy** (the WHDLoad install
-`RainbowIslands_v1.4.1_0012.lha`). The game's 68000 code is translated to C at build time; Amiga
-hardware (custom chips, copper, CIAs, blitter, display) is provided by a small C runtime.
+`RainbowIslands_v1.4.1_0012.lha`). The game's own 68000 code runs unchanged – through a built-in
+interpreter, or translated to C at build time – and the Amiga hardware (custom chips, copper, CIAs,
+blitter, display, Paula sound) is provided by a small C runtime.
 No game code or data ships with this project – `build.py` produces it from your archive.
 
 Status: a self-installing Windows exe (no game data inside) that plays the game with graphics, sound,
-keyboard and gamepad; settings menu (resolution, picture, 50-144 Hz display, jump mode); save anywhere in
-10 slots. Planned next: true motion interpolation for high refresh rates, then the HD renderer and widescreen.
+keyboard and gamepad. Features:
+- **Smooth motion at any refresh rate** – true in-between frames (objects and scrolling drawn at their
+  in-between positions) for 60/120/144 Hz screens, while the game itself still runs at 50 Hz.
+- **HD art** – every tile and sprite drawn as a high-resolution version, made automatically from the game's
+  own graphics; your own artwork can replace any of them (see *HD art*).
+- **4K** – per-monitor DPI aware, sharp even scaling at any screen size.
+- Pixel-art filters (Scale4x, Eagle), CRT scanlines, GPU shaders (sharp bilinear, CRT, curved CRT).
+- Widescreen side fills, run-ahead (one frame less input lag), save anywhere in 10 slots,
+  a secrets tracker for the diamond colours, infinite lives option.
 
 ## Get the Windows exe
 
@@ -15,7 +23,10 @@ keyboard and gamepad; settings menu (resolution, picture, 50-144 Hz display, jum
 (`RainbowIslands_v1.4.1_0012.lha`), installs the game from it and starts. Because it contains nothing
 from the game, it can be built once and shared.
 
-**Easiest – let GitHub build it (no compiler on your PC):**
+**Ready-built:** the repository's **Actions** tab → latest *Build Windows exe* run → *Artifacts* →
+**RainbowIslands-windows-x64** (`RainbowIslands.exe` + `SDL2.dll`).
+
+**Your own copy of the repository – let GitHub build it (no compiler on your PC):**
 1. Create a GitHub repository and push this folder to it (including `.github/workflows/windows.yml`).
 2. Open the repository's **Actions** tab; the "Build Windows exe" run starts automatically.
 3. When it finishes, download **RainbowIslands-windows-x64** from that run's *Artifacts*
@@ -57,11 +68,14 @@ Run `RainbowIslands.exe`. After the one-time setup, a settings menu opens first:
 |---|---|
 | Display | window / fullscreen |
 | Resolution | your monitor's modes plus common sizes (1280×720, 1920×1080, 2560×1440, 3440×1440, 3840×2160 …); "desktop" in fullscreen |
-| Picture | original 4:3 (centred, bars at the sides on widescreen screens) / stretch to fill / integer scale (sharpest, square pixels) |
-| Filter | sharp / smooth |
+| Picture | original 4:3 (centred) / stretch to fill / integer scale (square pixels) |
+| Filter | sharp / smooth / pixel art (Scale4x) / pixel art (Eagle) / CRT scanlines |
+| HD art | on (default) / off – see *HD art* |
+| GPU shader | off / sharp bilinear / CRT / CRT curved (OpenGL) |
 | Frame rate | match monitor (default) / 50 / 60 / 100 / 120 / 140 / 144 |
-| Smooth motion | frame blend (default) / off |
-| Widescreen playfield | shown greyed out – not available yet (seeing more of the level needs changes to the game's drawing code; planned) |
+| Smooth motion | interpolate (default) / frame blend / off |
+| Run-ahead | on (default, one frame less input lag) / off |
+| Widescreen playfield | off / decorative border / extended scenery / blurred mirror (fills the sides of a wide screen; the level itself is 320 pixels wide) |
 | Jump | up = jump (Amiga) / jump button |
 | Sound | on / off |
 | Infinite lives | off / on |
@@ -82,14 +96,16 @@ change. The frame-rate setting controls how often the **screen** refreshes:
   Sound follows it through dynamic rate control: each frame's audio is resampled by at most 0.5 %
   (inaudible) to keep ~80 ms buffered, so the sound card can neither slow the game nor run dry.
 - **50 fps in fullscreen** asks the monitor for a 50 Hz mode; many monitors and TVs support it, and then
-  scrolling is perfectly smooth, exactly as on a PAL Amiga. In a window, or on a screen without 50 Hz,
-  *match monitor* with frame blend is the smoothest choice until full interpolation arrives.
-- **Smooth motion – frame blend** cross-fades between the last two game frames according to the exact
-  sub-frame time. It removes the uneven judder of showing 50 game frames on a 120/140/144 Hz screen,
-  at the cost of slight softness on fast movement and one game frame (20 ms) of extra delay.
+  scrolling is perfectly smooth, exactly as on a PAL Amiga.
+- **Smooth motion – interpolate** (default) draws true in-between frames: for every screen refresh the
+  playfield is rebuilt from the game's own draw calls with objects and scrolling at their in-between
+  positions, at 4x resolution. 120 and 144 Hz screens get fluid motion; the game's logic is not touched.
+- **Frame blend** cross-fades between the last two game frames instead (slightly soft on fast movement).
   *Off* shows each game frame as soon as it is ready.
-- True motion interpolation – objects and scrolling drawn at their in-between positions – is the next
-  step (see *Roadmap*).
+- **Run-ahead** computes one frame ahead and shows that, so controls respond one frame (20 ms) sooner.
+- **4K and other large screens:** the picture is enlarged by the largest whole number with every pixel the
+  same size, and only the small remaining step is smoothed – no uneven pixels, no blur. For example 4K
+  fullscreen: 3840×2160 with the 4:3 picture at 2880×2160.
 
 ### Game menu – save anywhere
 In game, **Esc** (or the pad's **Back / Select** button) pauses and opens the game menu:
@@ -118,9 +134,12 @@ Switch modes with `--jump-button` or **F12** while playing; the window title sho
 
 | key | |
 |---|---|
-| F1 / F2, pad Start | 1 / 2 players |
+| F1, pad Start | start (1 player) |
 | P | pause |
+| F2 | secrets tracker: which diamond colours you have collected on this island (remembered per island) |
 | F11 or Alt+Enter | fullscreen |
+| F12 | switch jump mode |
+| Home | diagnostics overlay (frame rate, timing) |
 | Esc, pad Back | game menu (save / load / quit) |
 
 Other keys go to the game (high-score names, title-screen codes). `--lives` = infinite lives.
@@ -173,7 +192,7 @@ Checks (`ri_headless ... --hd-dump DIR`, `--hd-pack DIR`, `--hd-render DIR`, `--
 an identity pack (every original enlarged 4x with nearest neighbour) reproduces the normal 4x picture
 pixel for pixel – 364 frames on islands 1, 3 and 6, fades included – and an empty pack changes nothing.
 
-## Roadmap: HD renderer and true high-refresh motion
+## How the renderer works
 `ri_headless --blitlog FILE --displog FILE` records every blitter operation and the display's bitplane
 pointers; `tools/blitstats.py` summarises them (metadata only). Findings so far (Insect Island, 1,500 frames):
 - The screen is double-buffered, 4 interleaved bitplanes, **exactly 320 pixels wide** with no horizontal
@@ -182,8 +201,10 @@ pointers; `tools/blitstats.py` summarises them (metadata only). Findings so far 
 - Only two kinds of blit are used: ~155 full-width background line copies per frame (plus 320×8-line strips
   when a new row scrolls in – pointing to 8-pixel tile rows), and masked sprite draws, one per bitplane.
 - The palette is set a few times per frame; there is no copper sky gradient.
-Because each frame is "background at scroll Y" + "list of sprite images at X/Y", a renderer working at
-this level can draw true in-between frames for 120/140/144 Hz and swap in high-resolution art.
+Because each frame is "background at scroll Y" + "list of sprite images at X/Y", the renderer
+(`src/smooth.c`) captures these draw calls every update, rebuilds the playfield itself at 4x – exactly the
+same picture at full time steps (checked against the real frame: 0 differing pixels) – and from that draws
+in-between frames and the HD art. The game only ever sees its own 320×256 screen.
 
 ## Translated code and the interpreter
 14,472 instructions (everything seen running plus everything found statically) are translated to C.
@@ -196,6 +217,9 @@ instructions were interpreted; adding new traces to `coverage/` and rerunning `b
 ## Limits
 - Sound has not been compared with real hardware or WinUAE yet (it is generated from the game's own
   register writes; levels and stereo look right).
+- The automatic HD art is a smoothed enlargement of the original graphics, not new artwork; hand-made art
+  can be added in the `hd` folder.
+- F2 opens the secrets tracker, so it no longer reaches the game as its "2 players" key.
 - Timing model is approximate (fine for this game; identical to the reference emulator).
 
 ## Layout
@@ -205,6 +229,9 @@ instructions were interpreted; adding new traces to `coverage/` and rerunning `b
 | `tools/recomp.py` | the 68000 → C translator |
 | `src/m68k_rt.h` | CPU state + instruction semantics used by generated code |
 | `src/amiga.c` | memory bus, custom chips, copper, CIAs, blitter, display, Paula sound, disk |
+| `src/smooth.c` | 4x renderer: draw-call capture, in-between frames, filters, HD art drawing |
+| `src/gpu.c` | GPU shaders (OpenGL) |
+| `src/secrets.c` | secrets tracker (F2) |
 | `src/hdpack.c` | HD art pack: hashing, lookup, PNG read/write, dumping originals |
 | `tools/hd_pack.py` | starter pack (smooth 4x upscale) and contact sheets from a dump |
 | `src/interp.c` | 68000 interpreter for code without a translation |
@@ -218,3 +245,4 @@ instructions were interpreted; adding new traces to `coverage/` and rerunning `b
 | `src/main_headless.c` | validator / batch runner |
 | `coverage/` | which addresses are code (address maps only, no game data) |
 | `test/` | lockstep script, save/load test, SDL stand-in used only to test-build without SDL headers |
+| `projectx/` | early copy of the Project-X engine; the port now lives in its own repository |

@@ -3,6 +3,9 @@
 #include <math.h>
 #include <string.h>
 
+#ifndef M_PI
+#define M_PI 3.14159265358979323846
+#endif
 #define SIN_BITS 12
 static float sin_tab[1 << SIN_BITS], att_tab[1024];
 static int tabs;

@@ -20,7 +20,11 @@ typedef union { uint32_t type; SDL_KeyboardEvent key; SDL_ControllerDeviceEvent 
 #define SDL_WINDOW_FULLSCREEN_DESKTOP 0x1001u
 #define SDL_RENDERER_ACCELERATED 0x2u
 #define SDL_PIXELFORMAT_RGB24 0x17101803u
+#define SDL_PIXELFORMAT_ARGB8888 0x16362004u
 #define SDL_TEXTUREACCESS_STREAMING 1
+#define SDL_TEXTUREACCESS_TARGET 2
+typedef enum { SDL_ScaleModeNearest, SDL_ScaleModeLinear, SDL_ScaleModeBest } SDL_ScaleMode;
+int SDL_SetTextureScaleMode(SDL_Texture *, SDL_ScaleMode); int SDL_SetRenderTarget(SDL_Renderer *, SDL_Texture *); int SDL_RenderTargetSupported(SDL_Renderer *);
 #define SDL_QUIT 0x100
 #define SDL_KEYDOWN 0x300
 #define SDL_KEYUP 0x301

@@ -229,6 +229,29 @@ static SDL_Rect game_rect(SDL_Renderer *ren, int aspect) {
     return r;
 }
 
+/* Sharp, even scaling to any screen size (4K included): enlarge by the largest whole number with plain pixel
+   copies (every pixel the same size), then smooth only the small remaining step to the exact size. Avoids the
+   uneven 2-and-3-pixel-wide pixels of a plain nearest stretch, and the blur of a plain smooth stretch. */
+static void present_sharp(SDL_Renderer *ren, SDL_Texture *tex, int tw, int th, SDL_Rect dst, int smooth) {
+    static SDL_Texture *mid; static int mw, mh; static SDL_Renderer *mren;
+    int k = dst.w / tw < dst.h / th ? dst.w / tw : dst.h / th;
+    if (smooth || k < 1 || (k * tw == dst.w && k * th == dst.h) || !SDL_RenderTargetSupported(ren)) {
+        SDL_SetTextureScaleMode(tex, smooth ? SDL_ScaleModeLinear : SDL_ScaleModeNearest);
+        SDL_RenderCopy(ren, tex, NULL, &dst); return;
+    }
+    if (k == 1) { SDL_SetTextureScaleMode(tex, SDL_ScaleModeLinear); SDL_RenderCopy(ren, tex, NULL, &dst); return; }
+    if (!mid || mw != tw * k || mh != th * k || mren != ren) {
+        if (mid && mren == ren) SDL_DestroyTexture(mid);
+        mid = SDL_CreateTexture(ren, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_TARGET, tw * k, th * k);
+        mw = tw * k; mh = th * k; mren = ren;
+        if (!mid) { SDL_RenderCopy(ren, tex, NULL, &dst); return; }
+    }
+    SDL_SetTextureScaleMode(tex, SDL_ScaleModeNearest);
+    SDL_SetRenderTarget(ren, mid); SDL_RenderCopy(ren, tex, NULL, NULL); SDL_SetRenderTarget(ren, NULL);
+    SDL_SetTextureScaleMode(mid, SDL_ScaleModeLinear);
+    SDL_RenderCopy(ren, mid, NULL, &dst);
+}
+
 /* ------------------------------------------------------------------ HD art pack */
 static int hd_count = -1;                     /* pictures in the hd folder (-1 = not looked yet) */
 static void hd_reload(void) {
@@ -982,7 +1005,7 @@ int main(int argc, char **argv) {
                 SDL_RenderCopy(ren, side_tex, &sr, &dr);
             }
             if (!(S.shader && gpu_ok && gpu_draw(ren, tex, show_w, show_h, dst, S.shader)))
-                SDL_RenderCopy(ren, tex, NULL, &dst);
+                present_sharp(ren, tex, show_w, show_h, dst, S.smooth == 1);
             uint64_t d1 = SDL_GetPerformanceCounter();
             SDL_RenderPresent(ren);                                  /* (may wait for vsync - not counted as drawing) */
             presents++;

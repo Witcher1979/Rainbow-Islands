@@ -24,6 +24,7 @@
 #include "platform.h"
 #include "install.h"
 #include "smooth.h"
+#include "hdpack.h"
 #include "gpu.h"
 #include "secrets.h"
 #include <time.h>
@@ -228,12 +229,16 @@ static SDL_Rect game_rect(SDL_Renderer *ren, int aspect) {
     return r;
 }
 
+/* ------------------------------------------------------------------ HD art pack */
+static int hd_count = -1;                     /* pictures in the hd folder (-1 = not looked yet) */
+static void hd_reload(void) { char p[1100]; ri_path(p, sizeof p, "hd"); hd_count = hd_open(p); }
+
 /* ------------------------------------------------------------------ menu */
 #define MW 480
 #define MH 270
 static uint8_t mbuf[MW * MH * 3];
 
-enum { M_DISPLAY, M_RES, M_ASPECT, M_FILTER, M_SHADER, M_FPS, M_MOTION, M_RUNAHEAD, M_WIDE, M_JUMP, M_SOUND, M_LIVES, M_START, M_QUIT, M_COUNT };
+enum { M_DISPLAY, M_RES, M_ASPECT, M_FILTER, M_HDART, M_SHADER, M_FPS, M_MOTION, M_RUNAHEAD, M_WIDE, M_JUMP, M_SOUND, M_LIVES, M_START, M_QUIT, M_COUNT };
 
 static void menu_value(const Settings *s, int item, char *out, size_t n) {
     switch (item) {
@@ -250,6 +255,11 @@ static void menu_value(const Settings *s, int item, char *out, size_t n) {
         else snprintf(out, n, "MATCH MONITOR");
         break;
     case M_MOTION: snprintf(out, n, "%s", s->motion == 2 ? "INTERPOLATE" : s->motion == 1 ? "FRAME BLEND" : "OFF"); break;
+    case M_HDART:
+        if (!s->hdart) snprintf(out, n, "OFF");
+        else if (hd_count > 0) snprintf(out, n, "ON (%d PICTURES)", hd_count);
+        else snprintf(out, n, "ON (HD FOLDER EMPTY)");
+        break;
     case M_SHADER: { static const char *G[4] = {"OFF", "SHARP BILINEAR", "CRT", "CRT CURVED"};
                      snprintf(out, n, "%s", G[s->shader >= 0 && s->shader < 4 ? s->shader : 0]); break; }
     case M_RUNAHEAD: snprintf(out, n, "%s", s->runahead ? "ON (1 FRAME LESS LAG)" : "OFF"); break;
@@ -261,11 +271,12 @@ static void menu_value(const Settings *s, int item, char *out, size_t n) {
     default: out[0] = 0;
     }
 }
-static const char *LABELS[M_COUNT] = {"DISPLAY", "RESOLUTION", "PICTURE", "FILTER", "GPU SHADER", "FRAME RATE", "SMOOTH MOTION", "RUN-AHEAD", "WIDESCREEN PLAYFIELD",
+static const char *LABELS[M_COUNT] = {"DISPLAY", "RESOLUTION", "PICTURE", "FILTER", "HD ART", "GPU SHADER", "FRAME RATE", "SMOOTH MOTION", "RUN-AHEAD", "WIDESCREEN PLAYFIELD",
                                       "JUMP", "SOUND", "INFINITE LIVES", "START GAME", "QUIT"};
 static const char *HELP[M_COUNT] = {
     "WINDOWED OR FULLSCREEN", "SCREEN OR WINDOW SIZE", "HOW THE 4:3 PICTURE FILLS THE SCREEN",
     "SCALE4X / EAGLE ROUND EDGES AT 4X; CRT ADDS SCANLINES; SHARP = SQUARE PIXELS",
+    "REPLACEMENT ARTWORK FROM THE HD FOLDER; ORIGINAL PIXELS WHERE THERE IS NONE",
     "DRAWN ON THE GRAPHICS CARD: CLEAN SCALING OR A CRT MONITOR LOOK (OPENGL)", "GAME RUNS AT 50 HZ. MATCH MONITOR IS SMOOTHEST; 50 IN FULLSCREEN USES A 50 HZ MODE",
     "INTERPOLATE DRAWS IN-BETWEEN POSITIONS (4X DETAIL); BLEND CROSS-FADES",
     "SHOWS THE GAME ONE FRAME AHEAD SO CONTROLS RESPOND SOONER", "FILLS THE SIDES OF A WIDE SCREEN (THE LEVEL ITSELF IS 320 PIXELS WIDE)",
@@ -287,7 +298,7 @@ static void menu_draw(const Settings *s, int sel) {
     font_draw(mbuf, MW, MH, (MW - font_width(t2, 1)) / 2, 64, t2, 170, 190, 230, 1);
     int y0 = 80;
     for (int i = 0; i < M_COUNT; i++) {
-        int y = y0 + i * 11 + (i >= M_START ? 4 : 0);
+        int y = y0 + i * 10 + (i >= M_START ? 4 : 0);
         int disabled = 0;
         if (i == sel) for (int yy = y - 2; yy < y + 9 && yy < MH; yy++) for (int x = 40; x < MW - 40; x++) {
             uint8_t *o = mbuf + (yy * MW + x) * 3; o[0] = 40; o[1] = 70; o[2] = 140;
@@ -317,6 +328,7 @@ static void menu_change(Settings *s, int item, int dir) {
     case M_MOTION: s->motion = (s->motion + 3 + dir) % 3; break;
     case M_SHADER: s->shader = (s->shader + 4 + dir) % 4; break;
     case M_RUNAHEAD: s->runahead = !s->runahead; break;
+    case M_HDART: s->hdart = !s->hdart; if (s->hdart) hd_reload(); break;
     case M_WIDE: s->widescreen = (s->widescreen + 4 + dir) % 4; break;
     case M_JUMP: s->jump_button = !s->jump_button; break;
     case M_SOUND: s->sound = !s->sound; break;
@@ -657,7 +669,7 @@ static int run_installer(SDL_Window *win, SDL_Renderer *ren, SDL_GameController 
 int main(int argc, char **argv) {
     const char *shot = NULL, *install_src = NULL, *install_shot = NULL;
     int max_frames = 0, no_menu = 0, reinstall = 0;
-    int o_lives = 0, o_jump = 0, o_nosound = 0, o_full = 0;
+    int o_lives = 0, o_jump = 0, o_nosound = 0, o_full = 0; const char *hd_dump_dir = NULL;
     if (getenv("RI_DRC_MAX")) DRC_MAX = atof(getenv("RI_DRC_MAX"));
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--lives")) o_lives = 1;
@@ -666,6 +678,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--fullscreen")) o_full = 1;
         else if (!strcmp(argv[i], "--no-menu")) no_menu = 1;
         else if (!strcmp(argv[i], "--reinstall")) reinstall = 1;
+        else if (!strcmp(argv[i], "--hd-dump") && i + 1 < argc) hd_dump_dir = argv[++i];   /* save originals for HD artists */
         else if (!strcmp(argv[i], "--frames") && i + 1 < argc) max_frames = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--menu-screenshot") && i + 1 < argc) shot = argv[++i];
         else if (!strcmp(argv[i], "--install-screenshot") && i + 1 < argc) install_shot = argv[++i];
@@ -697,6 +710,7 @@ int main(int argc, char **argv) {
     }
     ri_path(SETTINGS_FILE, sizeof SETTINGS_FILE, "ri_settings.txt");
     Settings S; settings_default(&S); settings_load(&S, SETTINGS_FILE);
+    if (hd_dump_dir && !hd_dump_open(hd_dump_dir)) fprintf(stderr, "HD dump: cannot write to %s\n", hd_dump_dir);
     if (o_lives) S.lives = 1;
     if (o_jump) S.jump_button = 1;
     if (o_nosound) S.sound = 0;
@@ -748,7 +762,9 @@ int main(int argc, char **argv) {
             gpu_ok = gpu_init(ren, gpu_err, sizeof gpu_err);
         }
         SDL_SetHint("SDL_RENDER_SCALE_QUALITY", S.smooth ? "1" : "0");
-        int interp = S.motion == 2 || S.smooth >= 2;      /* the 4x renderer: interpolation, upscaling, scanlines */
+        int interp = S.motion == 2 || S.smooth >= 2 || S.hdart || hd_dumping();   /* the 4x renderer: interpolation, upscaling, scanlines, HD art */
+        if (S.hdart && hd_count < 0) hd_reload();
+        HD_PACK = S.hdart;
         int moving = S.motion == 2;
         SM_HD = S.smooth == 2 ? 1 : S.smooth == 3 ? 2 : 0;
         int scanlines = S.smooth == 4;
@@ -803,6 +819,8 @@ int main(int argc, char **argv) {
                         SDL_GetCurrentAudioDriver() ? SDL_GetCurrentAudioDriver() : "none", rn, ww, wh, mon_hz, hz, vsync, S.fullscreen, adev ? "on" : "off");
                 secrets_save(secrets_path);
                 if (S.shader) fprintf(diag_log, "GPU shader: %s\n", gpu_ok ? "on" : gpu_err);
+                if (S.hdart) fprintf(diag_log, "HD art: %d pictures in the hd folder\n", hd_count);
+                if (hd_dumping()) fprintf(diag_log, "HD dump: saving originals\n");
                 fflush(diag_log);
             }
         }
@@ -908,6 +926,7 @@ int main(int argc, char **argv) {
             int show_w = 320, show_h = 256;
             if (interp) {                                          /* in-between picture at 4x detail */
                 if (S.runahead) smooth_use(1);
+                SM_PACK_FRAME = AM.frame; HD_DUMP_ISLAND = amiga_island();
                 smooth_render_hires(paused || !moving ? -1.0 : (double)AM.frame + (S.runahead ? 1 : 0) + t, HS, rgb, rgb_hi);
                 smooth_use(0);
                 if (diag_on) {
@@ -1010,6 +1029,7 @@ int main(int argc, char **argv) {
         if (shot) break;
     }
     ri_timer_precise(0);
+    hd_dump_close();
     SDL_Quit();
     return 0;
 }

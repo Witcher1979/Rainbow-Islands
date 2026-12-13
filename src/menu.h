@@ -15,6 +15,7 @@ typedef struct {
     int motion;          /* 0 = off, 1 = frame blend, 2 = interpolate (in-between positions at 4x detail) */
     int runahead;        /* 1 = show the game one frame ahead (less input lag) */
     int shader;          /* GPU shader: 0 off, 1 sharp bilinear, 2 CRT, 3 CRT curved */
+    int hdart;           /* 1 = draw replacement art from the 'hd' folder where there is some (hdpack.h) */
 } Settings;
 
 #define FPS_COUNT 7

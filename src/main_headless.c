@@ -4,6 +4,7 @@
 #include "m68k_rt.h"
 #include "amiga.h"
 #include "smooth.h"
+#include "hdpack.h"
 extern int SM_SHOWN_BUFFER, SM_MIXED_BUFFERS;
 #include <string.h>
 
@@ -42,7 +43,19 @@ static void wav_header(FILE *f, uint32_t frames) {
 static const char *rdir; static int r_every = 50, r_from = 0;
 static uint8_t rgb[320 * 256 * 3];
 static long hr_checked, hr_lines, hr_bad;
+static const char *hd_dir; static int hd_mode; static double hd_phase = -1;     /* --hd-pack / --hd-dump / --hd-render */
 static void on_frame(int frame) {
+    if (hd_mode) {                              /* the 4x renderer every frame (exact picture, no in-between) */
+        static uint8_t *hd4; if (!hd4) hd4 = malloc(1280 * 1024 * 3);
+        display_render(rgb);
+        SM_PACK_FRAME = frame; HD_DUMP_ISLAND = amiga_island();
+        smooth_render_hires(hd_phase < 0 ? -1.0 : frame + hd_phase, 4, rgb, hd4);
+        if (hd_dir && frame >= r_from && frame % r_every == 0) {
+            char p[512]; snprintf(p, sizeof p, "%s/hd_%05d.ppm", hd_dir, frame);
+            FILE *f = fopen(p, "wb"); fprintf(f, "P6\n1280 1024\n255\n"); fwrite(hd4, 1, 1280 * 1024 * 3, f); fclose(f);
+        }
+        return;
+    }
     if (getenv("RI_LINEPTR") && frame == atoi(getenv("RI_LINEPTR"))) {
         display_render(rgb);
         for (int y = 190; y < 230; y += 2) fprintf(stderr, "line %d ptr %x\n", y, DISP_LINE_PTR[y]);
@@ -122,6 +135,11 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--batch")) RT_BATCH = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--smooth-test")) { AM.smooth_capture = 1; AM.smooth_selftest = 1; AM.opt_blit = 1; }
         else if (!strcmp(argv[i], "--blitlog")) { AM.blitlog = fopen(argv[++i], "w"); AM.opt_blit = 1; }
+        else if (!strcmp(argv[i], "--hd-pack")) { int k = hd_open(argv[++i]); HD_PACK = 1; hd_mode = 1; printf("HD pack: %d pictures\n", k); }
+        else if (!strcmp(argv[i], "--hd-dump")) { hd_dump_open(argv[++i]); hd_mode = 1; }
+        else if (!strcmp(argv[i], "--hd-render")) { hd_dir = argv[++i]; hd_mode = 1; }
+        else if (!strcmp(argv[i], "--hd-phase")) hd_phase = atof(argv[++i]);   /* in-between picture (0..1) */
+        else if (!strcmp(argv[i], "--upscale")) SM_HD = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--displog")) AM.displog = fopen(argv[++i], "w");
         else if (!strcmp(argv[i], "--wav")) { wav = fopen(argv[++i], "wb"); wav_header(wav, 0); AM.opt_audio = 1; AM.audio_hz = 44100; AM.audio_n = 882; AM.on_audio = on_audio; }
     }
@@ -137,6 +155,7 @@ int main(int argc, char **argv) {
         }
         fclose(f);
     }
+    if (hd_mode) { AM.smooth_capture = 1; AM.opt_blit = 1; AM.opt_display = 1; }
     AM.on_input = on_input;
     AM.on_frame = on_frame;
 #ifdef RI_WATCH
@@ -160,6 +179,7 @@ int main(int argc, char **argv) {
         while (AM.frame < final) { AM.max_frames = AM.frame + 1; cpu_run(); if (AM.frame < final) amiga_run_ahead(); }
     } else cpu_run();
     if (wav) { wav_header(wav, wav_frames); fclose(wav); }
+    if (hd_mode) { hd_dump_close(); if (HD_PACK) printf("HD pack lookups: %ld found, %ld not found\n", HD_HITS, HD_MISSES); }
     if (AM.blitlog) fclose(AM.blitlog);
     if (getenv("RI_HIRES_TEST")) printf("hi-res renderer: %ld frames checked (%ld playfield lines), %ld differ from the real frame\n", hr_checked, hr_lines, hr_bad);
     if (AM.smooth_selftest)

@@ -3,6 +3,7 @@
 #include "smooth.h"
 #include "m68k_rt.h"
 #include "amiga.h"
+#include "hdpack.h"
 #include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
@@ -58,6 +59,44 @@ static int locate(const SmUpdate *u, uint32_t d, int *xbyte) {
     }
     for (int r = 0; r < u->nrows; r++) if (u->dst[r] <= d && d < u->dst[r] + 40) { *xbyte = (int)(d - u->dst[r]); return r; }
     return -1;
+}
+
+/* ---- HD art replacement: identify graphics by their pixels ---- */
+/* The source picture of an object: per pixel its colour index (low 4 bits), 0x10 = part of the shape.
+   Blitter objects are read unshifted from their source (mask + 4 bitplanes); CPU-drawn ones from their writes. */
+static void sprite_source(const SmSprite *s, uint8_t *img) {
+    memset(img, 0, (size_t)s->gw * (size_t)s->gh);
+    if (s->residual) {
+        for (int k = 0; k < s->nwr; k++) {
+            const SmWrite *w = &s->wr[k];
+            int x = w->x - s->gx, y = w->row - s->gy;
+            if (x < 0 || y < 0 || x >= s->gw || y >= s->gh) continue;
+            uint8_t *c = img + (size_t)y * s->gw + x;
+            *c = (uint8_t)(0x10 | (*c & ~(1u << w->plane)) | (w->bit << w->plane));
+        }
+        return;
+    }
+    int ww = s->gw / 16;
+    for (int y = 0; y < s->gh; y++)
+        for (int x = 0; x < ww; x++) {
+            uint32_t a = rdw(s->ga + (uint32_t)(y * (2 * ww + s->gamod) + 2 * x));
+            if (x == 0) a &= s->gafwm;
+            if (x == ww - 1) a &= s->galwm;
+            uint32_t pl[4];
+            for (int p = 0; p < 4; p++) pl[p] = rdw(s->gb[p] + (uint32_t)(y * (2 * ww + s->gbmod) + 2 * x));
+            for (int i = 0; i < 16; i++) {
+                if (!((a >> (15 - i)) & 1)) continue;
+                int v = 0; for (int p = 0; p < 4; p++) v |= (int)((pl[p] >> (15 - i)) & 1) << p;
+                img[(size_t)y * s->gw + x * 16 + i] = (uint8_t)(0x10 | v);
+            }
+        }
+}
+static void sprite_key(SmSprite *s) {
+    if (s->gw <= 0 || s->gh <= 0 || s->gw > 512 || s->gh > 256) { s->gkey = 0; return; }
+    static uint8_t img[512 * 256];
+    sprite_source(s, img);
+    s->gkey = hd_hash(img, (size_t)s->gw * (size_t)s->gh, (uint64_t)s->gw << 16 | (uint64_t)s->gh | (uint64_t)s->residual << 40);
+    if (!s->gkey) s->gkey = 1;
 }
 
 /* simulate one cookie-cut plane blit (ascending mode, as the game uses) and record every masked pixel it writes,
@@ -129,6 +168,7 @@ static void add_residuals(SmUpdate *u) {
             }
         }
         s.x = x0; s.y = y0; s.w = x1 - x0 + 1; s.h = y1 - y0 + 1; s.residual = 1;
+        s.gx = s.x; s.gy = s.y; s.gw = s.w; s.gh = s.h; sprite_key(&s);
         u->spr[u->nspr++] = s; SM_RESIDUAL_OBJECTS++;
     }
     free(stack); free(img); free(mem); free(seen);
@@ -171,7 +211,17 @@ static void finalize(int frame) {
         SmSprite s; memset(&s, 0, sizeof s);
         int cap = 0, bx0 = 1 << 20, by0 = 1 << 20, bx1 = -(1 << 20), by1 = -(1 << 20);
         for (int p = 0; p < n; p++) plane_writes(&cur[i + p], u.dst[0], u.nrows, &s.wr, &s.nwr, &cap, ux0, uy0, &bx0, &by0, &bx1, &by1);
-        if (s.nwr) { s.x = bx0; s.y = by0; s.w = bx1 - bx0 + 1; s.h = by1 - by0 + 1; u.spr[u.nspr++] = s; }
+        if (s.nwr) {
+            s.x = bx0; s.y = by0; s.w = bx1 - bx0 + 1; s.h = by1 - by0 + 1;
+            int same = 1; for (int p = 1; p < n; p++) same &= cur[i + p].bmod == b->bmod && cur[i + p].con1 == b->con1;
+            if (n == 4 && same && (b->con1 >> 12) == (b->con0 >> 12)) {   /* a full 4-plane object: its graphic can be replaced */
+                s.gx = ux0 + (b->con0 >> 12); s.gy = uy0; s.gw = b->w * 16; s.gh = b->h;
+                s.ga = b->a & 0x7fffe; s.gamod = b->amod; s.gbmod = b->bmod; s.gafwm = (uint16_t)b->afwm; s.galwm = (uint16_t)b->alwm;
+                for (int p = 0; p < 4; p++) s.gb[p] = cur[i + p].b & 0x7fffe;
+                sprite_key(&s);
+            }
+            u.spr[u.nspr++] = s;
+        }
         else free(s.wr);
         i += n;
     }
@@ -292,8 +342,130 @@ static void scale4x_rgb(const uint8_t *rgb, uint8_t *out) {
     for (int i = 0; i < 1280 * 1024; i++) { out[3 * i] = (uint8_t)(c[i] >> 16); out[3 * i + 1] = (uint8_t)(c[i] >> 8); out[3 * i + 2] = (uint8_t)c[i]; }
 }
 
+/* ---- HD art replacement (hdpack.h) while composing at 4x ----
+   Nothing here feeds back into the game: it only decides which colour each output pixel gets. */
+#define HD_STORE_BASE 0x5ff40u       /* the game's background store: a ring of 256 lines, 8x8 tiles from its start */
+static uint8_t hd_pal[16][3];        /* playfield colours of the picture being drawn */
+static int hd_active;                /* set by smooth_render_hires around its compose (4x only) */
+static uint8_t *hd_own; static size_t hd_owncap;   /* per 4x pixel: 0 background, 255 original object pixels, k: HD layer k */
+typedef struct { const HdImg *im; int ox, oy, w4, h4; } HdLayer;
+static HdLayer hd_lay[254]; static int hd_nlay;
+typedef struct { int t0; const HdImg *im[40]; } HdTileRow;
+static HdTileRow hd_trow[96]; static int hd_ntrow;
+static int32_t *hd_ymap; static size_t hd_ymapcap;  /* per 4x row: tile row << 8 | line in tile at 4x (0..31); -1 none */
+int SM_PACK_FRAME;
+
+/* Palettes and fades. The game fades by scaling every colour towards black (16 steps). A faded picture shows the
+   same graphics, so their identity uses the full-brightness palette and the art is darkened by the same amount.
+   Known full palettes come from the pack (palettes.txt) and from palettes that stay unchanged for a while. */
+static uint8_t hd_pals[128][16][3]; static int hd_npals, hd_pals_loaded;
+static int hd_fade = 15;             /* 15 = full brightness, 0 = black */
+static uint8_t hd_curpal[16][3];     /* the colours actually shown (differs from hd_pal while fading) */
+static int hd_dump_ok;               /* the palette is a known full one: originals may be dumped */
+static void hd_pal_add(const uint8_t p[16][3], int save) {
+    for (int i = 0; i < hd_npals; i++) if (!memcmp(hd_pals[i], p, 48)) return;
+    if (hd_npals >= 128) return;
+    memcpy(hd_pals[hd_npals++], p, 48);
+    if (save && hd_dumping()) hd_dump_palette(p);
+}
+static int fade_of(const uint8_t ref[16][3], const uint8_t cur[16][3]) {   /* k (0..15) if cur = ref at k/15, else -1 */
+    int best = -1, beste = 1 << 30;
+    for (int k = 15; k >= 0; k--) {
+        int okk = 1, err = 0;
+        for (int c = 0; c < 16 && okk; c++) for (int j = 0; j < 3; j++) {
+            int r = ref[c][j] >> 4, v = cur[c][j] >> 4, e = v * 15 - r * k;
+            if (e < -15 || e > 15) { okk = 0; break; }      /* within one step */
+            err += e < 0 ? -e : e;
+        }
+        if (okk && err < beste) { beste = err; best = k; }
+    }
+    return best;
+}
+static void hd_resolve_palette(const uint8_t cur[16][3]) {
+    static uint8_t last[16][3]; static int same;
+    if (!hd_pals_loaded) {
+        hd_pals_loaded = 1; uint8_t (*pp)[16][3]; int n = hd_pack_palettes(&pp);
+        for (int i = 0; i < n; i++) hd_pal_add(pp[i], 0);
+    }
+    same = memcmp(last, cur, 48) ? 0 : same + 1; memcpy(last, cur, 48); memcpy(hd_curpal, cur, 48);
+    int best = -1, bk = 0, bb = -1;
+    for (int i = 0; i < hd_npals; i++) {
+        int k = fade_of(hd_pals[i], cur); if (k < 0) continue;
+        int br = 0; for (int c = 0; c < 16; c++) br += hd_pals[i][c][0] + hd_pals[i][c][1] + hd_pals[i][c][2];
+        if (br > bb) { bb = br; best = i; bk = k; }          /* the brightest palette this can be a fade of */
+    }
+    if (best >= 0 && (bk > 0 || same < 25)) { memcpy(hd_pal, hd_pals[best], 48); hd_fade = bk; hd_dump_ok = bk == 15; return; }
+    memcpy(hd_pal, cur, 48); hd_fade = 15; hd_dump_ok = 0;
+    if (same >= 25) { hd_pal_add(cur, 1); hd_dump_ok = 1; }   /* steady for half a second: a full palette */
+}
+
+static void hd_to_rgba(const uint8_t *img, int w, int h, uint8_t *rgba) {      /* index | 0x10 shape -> RGBA */
+    for (int i = 0; i < w * h; i++) {
+        memcpy(rgba + 4 * i, hd_pal[img[i] & 15], 3); rgba[4 * i + 3] = (img[i] & 0x10) ? 255 : 0;
+    }
+}
+static uint32_t bg_src(const SmUpdate *n, const SmUpdate *p, int dy, int q) {   /* store address of background row q */
+    if (!p) p = n;
+    if (q >= 0 && q < n->nrows) return n->src[q];
+    int qp = q + dy;
+    if (qp >= 0 && qp < p->nrows) return p->src[qp];
+    return 0;
+}
+static const uint8_t *bg_row(const SmUpdate *n, const SmUpdate *p, int dy, int q);
+static void decode_bytes(const uint8_t *b, uint8_t *out);
+/* the tile row containing background row q: index into hd_trow (or -1), and q's line within the tile */
+static int hd_tile_row(const SmUpdate *n, const SmUpdate *p, int dy, int q, int *line) {
+    uint32_t a = bg_src(n, p, dy, q);
+    if (a < HD_STORE_BASE || (a - HD_STORE_BASE) % 160) return -1;
+    int ph = (int)((a - HD_STORE_BASE) / 160) & 7, t0 = q - ph;
+    *line = ph;
+    for (int i = hd_ntrow - 1; i >= 0; i--) if (hd_trow[i].t0 == t0) return i;
+    uint32_t a0 = a - 160u * (uint32_t)ph;
+    for (int k = 0; k < 8; k++) if (bg_src(n, p, dy, t0 + k) != a0 + 160u * (uint32_t)k) return -1;
+    if (hd_ntrow >= 96) return -1;
+    HdTileRow *tr = &hd_trow[hd_ntrow]; tr->t0 = t0;
+    const uint8_t *rows[8]; for (int k = 0; k < 8; k++) rows[k] = bg_row(n, p, dy, t0 + k);
+    for (int c = 0; c < 40; c++) {
+        uint8_t d[32];
+        for (int k = 0; k < 8; k++) for (int pl = 0; pl < 4; pl++) d[k * 4 + pl] = rows[k][pl * 40 + c];
+        uint64_t key = hd_mix(hd_hash(d, 32, 't'), hd_pal);
+        tr->im[c] = HD_PACK ? hd_find('t', key) : NULL;
+        if (hd_dumping() && hd_dump_ok && !hd_dump_known('t', key)) {
+            uint8_t img[64], rgba[256];
+            for (int y = 0; y < 8; y++) for (int x = 0; x < 8; x++) {
+                int v = 0; for (int pl = 0; pl < 4; pl++) v |= ((d[y * 4 + pl] >> (7 - x)) & 1) << pl;
+                img[y * 8 + x] = (uint8_t)(0x10 | v);
+            }
+            hd_to_rgba(img, 8, 8, rgba); hd_dump('t', key, 8, 8, rgba, SM_PACK_FRAME);
+            /* the tile with 4 pixels of its surroundings here, so an upscaler can join tiles without seams */
+            uint8_t cimg[16 * 16], crgba[16 * 16 * 4];
+            for (int y = 0; y < 16; y++) {
+                uint8_t ln[320]; decode_bytes(bg_row(n, p, dy, t0 - 4 + y), ln);
+                for (int x = 0; x < 16; x++) { int xx = c * 8 - 4 + x; xx = xx < 0 ? 0 : xx > 319 ? 319 : xx; cimg[y * 16 + x] = (uint8_t)(0x10 | ln[xx]); }
+            }
+            hd_to_rgba(cimg, 16, 16, crgba); hd_dump_context('t', key, 16, 16, crgba);
+        }
+    }
+    return hd_ntrow++;
+}
+static inline void hd_blend(uint8_t *c, const uint8_t *t, int fade) {   /* texel t (RGBA, darkened to fade/15) over c */
+    if (!t[3]) return;
+    const uint8_t *src = t;
+    if (fade != 15)                         /* a colour of the full palette fades exactly as the game fades it */
+        for (int c = 0; c < 16; c++) if (hd_pal[c][0] == t[0] && hd_pal[c][1] == t[1] && hd_pal[c][2] == t[2]) { src = hd_curpal[c]; fade = 15; break; }
+    for (int k = 0; k < 3; k++) {
+        int v = fade == 15 ? src[k] : (t[k] * fade + 7) / 15;
+        c[k] = t[3] == 255 ? (uint8_t)v : (uint8_t)((v * t[3] + c[k] * (255 - t[3]) + 127) / 255);
+    }
+}
+static inline const uint8_t *hd_texel(const HdImg *im, int x, int y, int w, int h) {   /* (x, y) of a w x h area */
+    if (im->w == w && im->h == h) return im->rgba + ((size_t)y * (size_t)w + (size_t)x) * 4;   /* art at exactly 4x */
+    return im->rgba + ((size_t)(y * im->h / h) * (size_t)im->w + (size_t)(x * im->w / w)) * 4;
+}
+
 static int compose_update(const SmUpdate *n, const SmUpdate *p, double phase, int S, uint8_t *out) {
     int hd = SM_HD && S == 4;
+    int pk = hd_active && S == 4;                  /* HD art replacement for this picture */
     int ok = p && n->valid && p->valid && n->nrows == p->nrows;
     if (!n->nrows) return 0;
     if (!ok) phase = 1.0;
@@ -301,6 +473,12 @@ static int compose_update(const SmUpdate *n, const SmUpdate *p, double phase, in
     int W = 320 * S, H = n->nrows * S;
     int dy = ok ? scroll_delta(n, p) : 0;
     if (!p) p = n;
+    if (pk) {
+        size_t need = (size_t)W * (size_t)H;
+        if (need > hd_owncap) { free(hd_own); hd_own = malloc(need); hd_owncap = need; }
+        if ((size_t)H > hd_ymapcap) { free(hd_ymap); hd_ymap = malloc(sizeof(int32_t) * (size_t)H); hd_ymapcap = (size_t)H; }
+        memset(hd_own, 0, need); hd_nlay = 0; hd_ntrow = 0;
+    }
     static uint8_t line[320];
     /* background: N's rows shifted back by (1 - phase) * dy lines, at 1/S line precision */
     double shift = (1.0 - phase) * dy;
@@ -317,6 +495,10 @@ static int compose_update(const SmUpdate *n, const SmUpdate *p, double phase, in
             int sub = (int)(fq >= 0 ? fq + 1e-6 : fq - 1 + 1e-6);
             if (sub < 0) sub = 0; if (sub >= R * 4) sub = R * 4 - 1;
             memcpy(out + (size_t)Y * W, bg4 + (size_t)sub * W, (size_t)W);
+            if (pk) {
+                int q = sub / 4 - M, k = sub % 4, l, t = hd_tile_row(n, p, dy, q, &l);
+                hd_ymap[Y] = t < 0 ? -1 : t << 8 | (l * 4 + k);
+            }
         }
     }
     else for (int Y = 0; Y < H; Y++) {
@@ -326,6 +508,11 @@ static int compose_update(const SmUpdate *n, const SmUpdate *p, double phase, in
         if (addr != cached) { decode_bytes(addr, line); cached = addr; }
         uint8_t *o = out + (size_t)Y * W;
         for (int x = 0; x < 320; x++) { uint8_t v = line[x]; for (int k = 0; k < S; k++) o[x * S + k] = v; }
+        if (pk) {
+            double f4 = (double)Y - shift * S; int i4 = (int)(f4 >= 0 ? f4 + 1e-6 : f4 - 1 + 1e-6);
+            int qq = i4 >= 0 ? i4 / 4 : -((-i4 + 3) / 4), k = i4 - qq * 4, l, t = hd_tile_row(n, p, dy, qq, &l);
+            hd_ymap[Y] = t < 0 ? -1 : t << 8 | (l * 4 + k);
+        }
     }
     /* sprites of N, each moved from its matched position in N-1 */
     int used[SM_MAXSPR] = {0};
@@ -349,29 +536,56 @@ static int compose_update(const SmUpdate *n, const SmUpdate *p, double phase, in
             }
         }
         int DX = (int)((sx - s->x) * S + (sx >= s->x ? 0.5 : -0.5)), DY = (int)((sy - s->y) * S + (sy >= s->y ? 0.5 : -0.5));
+        if (pk && s->gkey) {                       /* replacement art for this object? */
+            char kind = s->residual ? 'o' : 's';
+            uint64_t key = hd_mix(s->gkey, hd_pal);
+            if (hd_dumping() && hd_dump_ok && !hd_dump_known(kind, key)) {
+                static uint8_t img[512 * 256], rgba[512 * 256 * 4];
+                sprite_source(s, img); hd_to_rgba(img, s->gw, s->gh, rgba);
+                hd_dump(kind, key, s->gw, s->gh, rgba, SM_PACK_FRAME);
+            }
+            const HdImg *im = HD_PACK ? hd_find(kind, key) : NULL;
+            if (im && hd_nlay < 254) {
+                HdLayer *L = &hd_lay[hd_nlay++];
+                L->im = im; L->ox = s->gx * S + DX; L->oy = s->gy * S + DY; L->w4 = s->gw * S; L->h4 = s->gh * S;
+                for (int yy = 0; yy < L->h4; yy++) {
+                    int Y = L->oy + yy; if (Y < 0 || Y >= H) continue;
+                    uint8_t *ow = hd_own + (size_t)Y * W;
+                    for (int xx = 0; xx < L->w4; xx++) {
+                        int X = L->ox + xx; if (X < 0 || X >= W) continue;
+                        if (hd_texel(im, xx, yy, L->w4, L->h4)[3]) ow[X] = (uint8_t)hd_nlay;
+                    }
+                }
+                continue;                          /* drawn from the art only: the original pixels stay underneath */
+            }
+        }
         if (hd && s->w > 0 && s->h > 0 && s->w <= 400 && s->h <= 300) {
             /* the object as a small picture: per pixel which planes it writes (mask) and their values,
                upscaled, then laid over the background. Writes outside its box (edge wrap) stay as they are. */
             int pw = s->w + 2, ph = s->h + 2;
-            static uint8_t *pk, *pk4; static size_t pcap;
-            if ((size_t)pw * ph > pcap) { free(pk); free(pk4); pcap = (size_t)pw * ph; pk = malloc(pcap); pk4 = malloc(pcap * 16); }
-            memset(pk, 0, (size_t)pw * ph);
+            static uint8_t *pkb, *pk4; static size_t pcap;
+            if ((size_t)pw * ph > pcap) { free(pkb); free(pk4); pcap = (size_t)pw * ph; pkb = malloc(pcap); pk4 = malloc(pcap * 16); }
+            memset(pkb, 0, (size_t)pw * ph);
             for (int k = 0; k < s->nwr; k++) {
                 const SmWrite *w = &s->wr[k];
                 int px = w->x - s->x + 1, py = w->row - s->y + 1;
                 uint8_t m = (uint8_t)(1u << w->plane), v = w->bit ? m : 0;
                 if (px >= 1 && px <= s->w && py >= 1 && py <= s->h) {
-                    uint8_t *c = pk + (size_t)py * pw + px;
+                    uint8_t *c = pkb + (size_t)py * pw + px;
                     *c = (uint8_t)((*c | (m << 4)) & ~m) | v;          /* high nibble: planes written, low: values */
                 } else {
                     for (int yy = 0; yy < S; yy++) {
                         int Y = w->row * S + yy + DY; if (Y < 0 || Y >= H) continue;
                         uint8_t *o = out + (size_t)Y * W;
-                        for (int xx = 0; xx < S; xx++) { int X = w->x * S + xx + DX; if (X >= 0 && X < W) o[X] = (uint8_t)((o[X] & ~m) | v); }
+                        for (int xx = 0; xx < S; xx++) {
+                            int X = w->x * S + xx + DX; if (X < 0 || X >= W) continue;
+                            o[X] = (uint8_t)((o[X] & ~m) | v);
+                            if (pk) hd_own[(size_t)Y * W + X] = 255;
+                        }
                     }
                 }
             }
-            scale4x8(pk, pw, ph, pk4);
+            scale4x8(pkb, pw, ph, pk4);
             int ox = (s->x - 1) * 4 + DX, oy = (s->y - 1) * 4 + DY;
             for (int yy = 0; yy < ph * 4; yy++) {
                 int Y = oy + yy; if (Y < 0 || Y >= H) continue;
@@ -380,6 +594,7 @@ static int compose_update(const SmUpdate *n, const SmUpdate *p, double phase, in
                     uint8_t c = src[xx]; if (!c) continue;
                     int X = ox + xx; if (X < 0 || X >= W) continue;
                     uint8_t m = c >> 4; o[X] = (uint8_t)((o[X] & ~m) | (c & 15));
+                    if (pk) hd_own[(size_t)Y * W + X] = 255;
                 }
             }
             continue;
@@ -393,11 +608,66 @@ static int compose_update(const SmUpdate *n, const SmUpdate *p, double phase, in
                 for (int xx = 0; xx < S; xx++) {
                     int X = w->x * S + xx + DX; if (X < 0 || X >= W) continue;
                     o[X] = (uint8_t)((o[X] & ~m) | v);
+                    if (pk) hd_own[(size_t)Y * W + X] = 255;
                 }
             }
         }
     }
     return ok;
+}
+
+/* colour of composed pixel X of 4x row R: HD art where there is some, else the original colour */
+static inline void hd_pixel(int R, int X, uint8_t o, const HdTileRow *tr, int ty, const uint8_t *orig, uint8_t *c) {
+    c[0] = orig[0]; c[1] = orig[1]; c[2] = orig[2];
+    if (o == 255) return;
+    if (tr) { const HdImg *im = tr->im[X >> 5]; if (im) hd_blend(c, hd_texel(im, X & 31, ty, 32, 32), hd_fade); }
+    if (o) { const HdLayer *L = &hd_lay[o - 1]; hd_blend(c, hd_texel(L->im, X - L->ox, R - L->oy, L->w4, L->h4), hd_fade); }
+}
+
+/* counts sightings of a cell; 1 once it has been seen in 8 different game frames */
+typedef struct { uint64_t k; int n, last; } HdCount;
+static int hd_seen_often(uint64_t key) {
+    static HdCount *t; static size_t cap, n;
+    if ((n + 1) * 2 > cap) {
+        HdCount *old = t; size_t oc = cap; cap = cap ? cap * 2 : 8192; t = calloc(cap, sizeof *t); n = 0;
+        for (size_t i = 0; i < oc; i++) {
+            if (!old[i].k) continue;
+            size_t j = (size_t)(old[i].k >> 7) & (cap - 1); while (t[j].k) j = (j + 1) & (cap - 1);
+            t[j] = old[i]; n++;
+        }
+        free(old);
+    }
+    size_t j = (size_t)(key >> 7) & (cap - 1);
+    while (t[j].k && t[j].k != key) j = (j + 1) & (cap - 1);
+    if (!t[j].k) { t[j].k = key; n++; t[j].last = -1; }
+    if (t[j].last != SM_PACK_FRAME) { t[j].last = SM_PACK_FRAME; t[j].n++; }   /* counted once per game frame */
+    return t[j].n >= 8;
+}
+
+/* screen cells outside the playfield (score bar, title and other screens): 8x8 cells of the 1x picture,
+   identified by their RGB pixels. lines[y] = 1 where screen line y may be replaced. */
+static void hd_cells(const uint8_t *rgb1x, const uint8_t *lines, uint8_t *out) {
+    for (int cy = 0; cy < 32; cy++) {
+        int okl = 1; for (int k = 0; k < 8; k++) okl &= lines[cy * 8 + k];
+        if (!okl) continue;
+        for (int cx = 0; cx < 40; cx++) {
+            uint8_t d[192]; int uni = 1;
+            for (int y = 0; y < 8; y++) memcpy(d + y * 24, rgb1x + ((size_t)(cy * 8 + y) * 320 + cx * 8) * 3, 24);
+            for (int i = 3; i < 192 && uni; i++) uni = d[i] == d[i % 3];
+            if (uni) continue;                         /* plain colour: nothing to replace */
+            uint64_t key = hd_hash(d, 192, 'c'); if (!key) key = 1;
+            if (hd_dumping() && hd_seen_often(key) && !hd_dump_known('c', key)) {   /* cells of moving pictures change every frame: skip those */
+                uint8_t rgba[256]; for (int i = 0; i < 64; i++) { memcpy(rgba + 4 * i, d + 3 * i, 3); rgba[4 * i + 3] = 255; }
+                hd_dump('c', key, 8, 8, rgba, SM_PACK_FRAME);
+            }
+            const HdImg *im = HD_PACK ? hd_find('c', key) : NULL;
+            if (!im) continue;
+            for (int y = 0; y < 32; y++) {
+                uint8_t *o = out + ((size_t)(cy * 32 + y) * 1280 + cx * 32) * 3;
+                for (int x = 0; x < 32; x++) hd_blend(o + 3 * x, hd_texel(im, x, y, 32, 32), 15);
+            }
+        }
+    }
 }
 
 int smooth_compose(double phase, int S, uint8_t *out) { return compose_update(&upd[0], &upd[1], phase, S, out); }
@@ -467,14 +737,36 @@ int smooth_render_hires(double now, int S, const uint8_t *rgb1x, uint8_t *out) {
     SmUpdate *cur = shown >= 0 ? &upd[shown] : NULL, *prev = shown >= 0 ? &upd[shown + 1] : NULL;
     int ok = cur && !mixed && cur->valid && cur->nrows;
     static uint8_t *full; int hd = SM_HD && S == 4;
+    int pack = S == 4 && (HD_PACK || hd_dumping());          /* HD art replacement / dumping originals */
+    uint8_t cell_lines[256];
+    static uint32_t pf_lo[4], pf_hi[4]; static int npf;   /* playfield buffers seen in full updates */
+    for (int k = 0; k < 2; k++) {
+        const SmUpdate *u = &upd[k]; if (!u->valid) continue;
+        uint32_t lo = u->dst[0], hi = u->dst[0] + 160u * (uint32_t)u->nrows; int known = 0;
+        for (int i = 0; i < npf; i++) if (pf_lo[i] == lo) { known = 1; if (hi > pf_hi[i]) pf_hi[i] = hi; }
+        if (!known) { int i = npf < 4 ? npf++ : 3; pf_lo[i] = lo; pf_hi[i] = hi; }
+    }
+    for (int y = 0; y < 256; y++) {          /* screen cells: lines that do not show a playfield buffer */
+        uint32_t ptr = DISP_LINE_PTR[y]; int pf = 0;
+        for (int i = 0; i < npf && !pf; i++) pf = ptr >= pf_lo[i] && ptr < pf_hi[i];
+        cell_lines[y] = !pf;
+    }
     if (hd) { if (!full) full = malloc(1280 * 1024 * 3); scale4x_rgb(rgb1x, full); }
-    if (!ok && hd) { memcpy(out, full, 1280 * 1024 * 3); return 0; }
+    if (!ok && hd) { memcpy(out, full, 1280 * 1024 * 3); if (pack) hd_cells(rgb1x, cell_lines, out); return 0; }
     if (!ok) {              /* not a normal playfield frame (or the original tore): show the frame as it is */
         for (int y = 0; y < 256 * S; y++) {
             const uint8_t *src = rgb1x + (size_t)(y / S) * 320 * 3; uint8_t *o = out + (size_t)y * W * 3;
             for (int x = 0; x < 320; x++) for (int j = 0; j < S; j++) memcpy(o + 3 * (x * S + j), src + 3 * x, 3);
         }
+        if (pack) hd_cells(rgb1x, cell_lines, out);
         return 0;
+    }
+    if (pack) {             /* the playfield's colours (the same on all its lines): part of every graphic's identity */
+        int mid = -1, cnt = 0;
+        for (int y = 0; y < 256; y++) if (rowof[y] >= 0 && cnt++ == 80) mid = y;
+        if (mid < 0) for (int y = 255; y >= 0; y--) if (rowof[y] >= 0) { mid = y; break; }
+        uint8_t cur[16][3]; for (int c = 0; c < 16; c++) memcpy(cur[c], DISP_LINE_PAL[mid][c], 3);
+        hd_resolve_palette(cur);
     }
     int nrows = cur->nrows;
     cur->woff = wrapmod(rowof[first] - first, nrows);           /* window position for this update */
@@ -494,7 +786,9 @@ int smooth_render_hires(double now, int S, const uint8_t *rgb1x, uint8_t *out) {
     }
     size_t need = (size_t)nrows * S * W;
     if (need > idxcap) { free(idx); idx = malloc(need); idxcap = need; }
+    hd_active = pack;
     compose_update(cur, interp ? prev : NULL, interp ? phase : 1.0, S, idx);
+    hd_active = 0;
     /* 3. screen lines: playfield lines through the (sliding) window, others from the normal frame */
     int wshift = (int)((1.0 - phase) * wd * S + (wd >= 0 ? 0.5 : -0.5));     /* in sub-lines */
     int used = 0, HS = nrows * S;
@@ -506,6 +800,20 @@ int smooth_render_hires(double now, int S, const uint8_t *rgb1x, uint8_t *out) {
                 int R = wrapmod(r * S + k - wshift, HS);
                 const uint8_t *src = idx + (size_t)R * W;
                 const uint8_t (*pal)[3] = (const uint8_t (*)[3])DISP_LINE_PAL[y];
+                if (pack) {
+                    const uint8_t *ow = hd_own + (size_t)R * W; int32_t ym = hd_ymap[R];
+                    const HdTileRow *tr = ym >= 0 ? &hd_trow[ym >> 8] : NULL; int ty = ym & 255;
+                    for (int x = 0; x < W; x++) {
+                        const uint8_t *c = pal[src[x] & 31]; uint8_t w8 = ow[x];
+                        const HdImg *ti = tr ? tr->im[x >> 5] : NULL;
+                        if (!w8 && ti && ti->w == 32 && ti->h == 32 && hd_fade == 15) {   /* common case: a 4x tile texel */
+                            const uint8_t *t = ti->rgba + ((size_t)ty * 32 + (size_t)(x & 31)) * 4;
+                            if (t[3] == 255) { o[3 * x] = t[0]; o[3 * x + 1] = t[1]; o[3 * x + 2] = t[2]; continue; }
+                        }
+                        if (w8 == 255 || (!w8 && !ti)) { o[3 * x] = c[0]; o[3 * x + 1] = c[1]; o[3 * x + 2] = c[2]; }
+                        else hd_pixel(R, x, w8, tr, ty, c, o + 3 * x);
+                    }
+                } else
                 for (int x = 0; x < W; x++) { const uint8_t *c = pal[src[x] & 31]; o[3 * x] = c[0]; o[3 * x + 1] = c[1]; o[3 * x + 2] = c[2]; }
             } else if (hd) {
                 memcpy(o, full + ((size_t)(y * S + k) * W) * 3, (size_t)W * 3);
@@ -516,5 +824,6 @@ int smooth_render_hires(double now, int S, const uint8_t *rgb1x, uint8_t *out) {
         }
         if (r >= 0) used++;
     }
+    if (pack) hd_cells(rgb1x, cell_lines, out);
     return used;          /* number of screen lines drawn by the interpolator */
 }

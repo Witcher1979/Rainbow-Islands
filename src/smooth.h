@@ -17,6 +17,10 @@ typedef struct {
     int x, y, w, h;          /* bounding box (unwrapped screen-buffer pixels) - used for matching and motion */
     SmWrite *wr; int nwr;    /* exactly what the blitter wrote, in order (row, x, plane), including edge wrap */
     int residual;            /* 1 = drawn by the CPU (found by comparing with memory), refreshed every frame */
+    /* the source graphic, for HD art replacement (see hdpack.h): gkey = hash of its pixels (0 = not
+       replaceable), placed at unwrapped gx, gy, size gw x gh. Blitter objects: read from ga (mask) and gb[4]. */
+    uint64_t gkey; int gx, gy, gw, gh;
+    uint32_t ga, gb[4]; int gamod, gbmod; uint16_t gafwm, galwm;
 } SmSprite;
 
 typedef struct {
@@ -47,5 +51,6 @@ int smooth_compose(double phase, int S, uint8_t *out);
 long smooth_selftest(void);
 
 extern int SM_HD;   /* pixel-art upscaling of background and objects when S == 4: 0 none, 1 Scale4x, 2 Eagle */
+extern int SM_PACK_FRAME;   /* frame number written into the HD dump index */
 int smooth_render_hires(double now_frames, int S, const uint8_t *rgb1x, uint8_t *out_rgb);   /* now < 0: exact */
 #endif

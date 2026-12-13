@@ -10,6 +10,8 @@ int   ri_mkdir(const char *path);              /* 0 = created or already exists 
 int   ri_rename(const char *from, const char *to);
 int   ri_remove(const char *path);
 int   ri_exists(const char *path);
+/* calls fn(name, ctx) for each entry name (UTF-8, no path) in a folder; returns -1 if it can't be read */
+int   ri_list_dir(const char *dir, void (*fn)(const char *name, void *ctx), void *ctx);
 
 /* Native "open file" dialog for a .lha. Returns 1 and fills out (UTF-8) if the user picked a file.
    Returns 0 on cancel or where no native dialog exists (drag-and-drop / command line are used instead). */

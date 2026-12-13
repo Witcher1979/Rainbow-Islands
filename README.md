@@ -136,6 +136,38 @@ companion recomp package) the native build is **byte-identical**: same instructi
 same registers, same RAM, same pixels – checked over 1,500 frames of gameplay on three islands.
 `test/lockstep.sh` repeats the check.
 
+## HD art (replacement artwork, one piece at a time)
+The game itself is not touched: its 68000 code, simulation and collision run exactly as before (chip RAM and
+CPU state are byte-identical with HD art on or off). Only the picture changes. Every graphic the game draws is
+recognised by a hash of its original pixels and the colours it is shown in:
+
+| kind | what | identified from |
+|---|---|---|
+| `t_` | 8×8 background tile | the game's background store (a 256-line ring at `$5FF40`, tiles on an 8-pixel grid) |
+| `s_` | sprite / object frame | the blitter's source graphic (mask + 4 bitplanes), unshifted |
+| `o_` | object drawn by the CPU | its exact pixels |
+| `c_` | 8×8 cell outside the playfield | score bar, title, island map, other screens |
+
+If the `hd` folder (next to `data`) holds `<kind>_<hash>.png`, the 4x renderer draws that picture in place of
+the original – at any resolution (32×32 for a tile is 4x; larger is scaled down), with alpha. Anything without a
+picture is drawn from the original pixels (sharp, Scale4x or Eagle, as the FILTER setting says), so a pack can
+grow one tile or sprite at a time. Turn it on with **HD ART** in the settings (it uses the 4x renderer, so it
+works with smooth motion). While the game fades in and out, pictures keep their identity and are darkened
+the same way (the full palettes are in `palettes.txt`).
+
+Making a pack:
+1. Dump the originals while playing: `RainbowIslands.exe --hd-dump hd_dump` (each new graphic once, as a
+   1x PNG, plus `index.csv` and `palettes.txt`; background tiles also get `context/` pictures with their
+   surroundings). Play through the parts you want to cover.
+2. Optional starter pack (smooth 4x upscale of everything, needs Python with numpy + Pillow):
+   `python tools/hd_pack.py starter hd_dump hd` – never overwrites pictures that are already there.
+3. Contact sheets to find things: `python tools/hd_pack.py sheet hd_dump sheets`.
+4. Replace pictures in `hd/` with real artwork under the same names. Delete one to go back to the original.
+
+Checks (`ri_headless ... --hd-dump DIR`, `--hd-pack DIR`, `--hd-render DIR`, `--hd-phase 0.5`):
+an identity pack (every original enlarged 4x with nearest neighbour) reproduces the normal 4x picture
+pixel for pixel – 364 frames on islands 1, 3 and 6, fades included – and an empty pack changes nothing.
+
 ## Roadmap: HD renderer and true high-refresh motion
 `ri_headless --blitlog FILE --displog FILE` records every blitter operation and the display's bitplane
 pointers; `tools/blitstats.py` summarises them (metadata only). Findings so far (Insect Island, 1,500 frames):
@@ -168,6 +200,8 @@ instructions were interpreted; adding new traces to `coverage/` and rerunning `b
 | `tools/recomp.py` | the 68000 → C translator |
 | `src/m68k_rt.h` | CPU state + instruction semantics used by generated code |
 | `src/amiga.c` | memory bus, custom chips, copper, CIAs, blitter, display, Paula sound, disk |
+| `src/hdpack.c` | HD art pack: hashing, lookup, PNG read/write, dumping originals |
+| `tools/hd_pack.py` | starter pack (smooth 4x upscale) and contact sheets from a dump |
 | `src/interp.c` | 68000 interpreter for code without a translation |
 | `src/main_sdl.c` | SDL2 front end and launcher menu |
 | `src/menu.c` | settings file and the menu's pixel font |

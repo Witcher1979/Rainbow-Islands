@@ -43,6 +43,17 @@ int ri_exists(const char *p) { wchar_t *w = widen(p); int r = _waccess(w, 0) == 
 
 void ri_timer_precise(int on) { if (on) timeBeginPeriod(1); else timeEndPeriod(1); }
 
+int ri_list_dir(const char *dir, void (*fn)(const char *name, void *ctx), void *ctx) {
+    char pat[1200]; snprintf(pat, sizeof pat, "%s\\*", dir);
+    wchar_t *w = widen(pat); WIN32_FIND_DATAW fd; HANDLE h = FindFirstFileW(w, &fd); free(w);
+    if (h == INVALID_HANDLE_VALUE) return -1;
+    do {
+        char name[1024];
+        if (WideCharToMultiByte(CP_UTF8, 0, fd.cFileName, -1, name, (int)sizeof name, NULL, NULL) > 0) fn(name, ctx);
+    } while (FindNextFileW(h, &fd));
+    FindClose(h); return 0;
+}
+
 int ri_pick_lha(char *out, size_t n) {
     wchar_t file[1024] = L"";
     OPENFILENAMEW ofn;
@@ -60,6 +71,12 @@ int ri_pick_lha(char *out, size_t n) {
 #else
 #include <sys/stat.h>
 #include <unistd.h>
+#include <dirent.h>
+int ri_list_dir(const char *dir, void (*fn)(const char *name, void *ctx), void *ctx) {
+    DIR *d = opendir(dir); if (!d) return -1;
+    struct dirent *e; while ((e = readdir(d))) fn(e->d_name, ctx);
+    closedir(d); return 0;
+}
 FILE *ri_fopen(const char *path, const char *mode) { return fopen(path, mode); }
 int ri_mkdir(const char *path) { return (mkdir(path, 0755) == 0 || ri_exists(path)) ? 0 : -1; }
 int ri_rename(const char *a, const char *b) { return rename(a, b); }

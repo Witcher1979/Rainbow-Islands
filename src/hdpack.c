@@ -71,8 +71,7 @@ static void on_name(const char *name, void *ctx) {
 }
 
 static uint8_t (*ppal)[16][3]; static int nppal;
-static void read_palettes(const char *dir) {
-    char p[1100]; snprintf(p, sizeof p, "%s/palettes.txt", dir);
+static void read_palette_file(const char *p) {
     FILE *f = ri_fopen(p, "r"); if (!f) return;
     char line[512];
     while (fgets(line, sizeof line, f)) {
@@ -89,7 +88,16 @@ static void read_palettes(const char *dir) {
     }
     fclose(f);
 }
+static void read_palettes(const char *dir) { char p[1100]; snprintf(p, sizeof p, "%s/palettes.txt", dir); read_palette_file(p); }
 int hd_pack_palettes(uint8_t (**pals)[16][3]) { *pals = ppal; return nppal; }
+static char learned_file[1100];
+void hd_palette_file(const char *path) { snprintf(learned_file, sizeof learned_file, "%s", path); read_palette_file(path); }
+void hd_learned_palette(const uint8_t pal[16][3]) {
+    if (!learned_file[0]) return;
+    FILE *f = ri_fopen(learned_file, "a"); if (!f) return;
+    for (int c = 0; c < 16; c++) fprintf(f, "%s%02x%02x%02x", c ? " " : "", pal[c][0], pal[c][1], pal[c][2]);
+    fprintf(f, "\n"); fclose(f);
+}
 
 int hd_open(const char *dir) {
     hd_close();
@@ -404,4 +412,96 @@ int png_write_rgba(const char *path, int w, int h, const uint8_t *rgba) {
     fwrite(iend, 1, 12, f);
     fclose(f); free(chunk); free(z); free(raw);
     return 0;
+}
+
+/* ---------------- automatic art: smooth-outline 4x upscale, made in the game ----------------
+   Every colour area of the original becomes a soft mask (blurred slightly at 1x, then sampled bilinearly
+   at 8x); each 8x pixel takes the colour whose mask is strongest, which gives rounded, straight-running
+   outlines instead of stair steps; 2x2 averaging down to 4x anti-aliases them. Only original colours
+   are used (plus their blends at the very edges). */
+int HD_AUTO;
+long HD_AUTO_BUDGET;                  /* work left for this frame (pixels x colours); <= 0: make nothing more */
+long HD_AUTO_MADE, HD_AUTO_KIND[4];
+static Ent *atab; static size_t acap, an;
+static Ent *aslot(char kind, uint64_t key, int add) {
+    if (!acap) { if (!add) return NULL; acap = 4096; atab = calloc(acap, sizeof(Ent)); }
+    if (add && (an + 1) * 2 > acap) {
+        Ent *old = atab; size_t oc = acap; acap *= 2; atab = calloc(acap, sizeof(Ent)); an = 0;
+        for (size_t i = 0; i < oc; i++) if (old[i].kind) { Ent *e = aslot(old[i].kind, old[i].key, 1); *e = old[i]; }
+        free(old);
+    }
+    size_t i = (size_t)(kk(kind, key) * 0x9e3779b97f4a7c15ull >> 20) & (acap - 1);
+    for (;;) {
+        Ent *e = &atab[i];
+        if (!e->kind) { if (!add) return NULL; e->kind = kind; e->key = key; an++; return e; }
+        if (e->kind == kind && e->key == key) return e;
+        i = (i + 1) & (acap - 1);
+    }
+}
+const HdImg *hd_auto_find(char kind, uint64_t key, int *known) {
+    Ent *e = aslot(kind, key, 0);
+    *known = e != NULL;
+    return e ? e->img : NULL;
+}
+void hd_auto_clear(void);
+const HdImg *hd_auto_make(char kind, uint64_t key, const uint8_t *rgba, int cw, int chh, int border) {
+    int w = cw - 2 * border, h = chh - 2 * border;
+    if (w <= 0 || h <= 0) return NULL;
+    /* colours (all fully transparent pixels are one class) */
+    uint32_t cls[64]; int nc = 0, n = cw * chh;
+    uint8_t *ci = malloc((size_t)n);
+    for (int i = 0; i < n; i++) {
+        const uint8_t *p = rgba + 4 * i;
+        uint32_t v = p[3] ? ((uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3]) : 0;
+        int k = 0; while (k < nc && cls[k] != v) k++;
+        if (k == nc) { if (nc == 64) { free(ci); return NULL; } cls[nc++] = v; }
+        ci[i] = (uint8_t)k;
+    }
+    int uni = 1; for (int y = 0; y < h && uni; y++) for (int x = 0; x < w; x++) if (ci[(y + border) * cw + x + border] != ci[border * cw + border]) { uni = 0; break; }
+    if (an > 40000) hd_auto_clear();                       /* keep memory bounded (made again when needed) */
+    Ent *e = aslot(kind, key, 1);
+    if (uni) { free(ci); e->img = NULL; return NULL; }            /* one colour: the original is already perfect */
+    HD_AUTO_BUDGET -= (long)cw * chh * 64 * 3; HD_AUTO_MADE++; HD_AUTO_KIND[kind == 't' ? 0 : kind == 's' ? 1 : kind == 'o' ? 2 : 3]++;
+    /* Scale2x (EPX) three times: 8x, every pixel a copy of an original colour, diagonals rounded */
+    uint32_t *A = malloc(sizeof(uint32_t) * (size_t)n * 64), *B = malloc(sizeof(uint32_t) * (size_t)n * 64);
+    for (int i = 0; i < n; i++) A[i] = ci[i];
+    int W = cw, H = chh;
+    for (int pass = 0; pass < 3; pass++) {
+        for (int y = 0; y < H; y++) {
+            const uint32_t *r0 = A + (size_t)(y > 0 ? y - 1 : 0) * W, *r1 = A + (size_t)y * W, *r2 = A + (size_t)(y < H - 1 ? y + 1 : H - 1) * W;
+            uint32_t *d0 = B + (size_t)(2 * y) * 2 * W, *d1 = d0 + 2 * W;
+            for (int x = 0; x < W; x++) {
+                uint32_t Bv = r0[x], Hv = r2[x], E = r1[x], D = r1[x > 0 ? x - 1 : 0], F = r1[x < W - 1 ? x + 1 : W - 1];
+                if (Bv != Hv && D != F) {
+                    d0[2 * x] = D == Bv ? D : E; d0[2 * x + 1] = Bv == F ? F : E;
+                    d1[2 * x] = D == Hv ? D : E; d1[2 * x + 1] = Hv == F ? F : E;
+                } else d0[2 * x] = d0[2 * x + 1] = d1[2 * x] = d1[2 * x + 1] = E;
+            }
+        }
+        uint32_t *tmp = A; A = B; B = tmp; W *= 2; H *= 2;
+    }
+    enum { S = 8 };
+    int OW = w * S;
+    uint8_t *bc = malloc((size_t)OW * h * S);
+    for (int y = 0; y < h * S; y++) for (int x = 0; x < OW; x++) bc[(size_t)y * OW + x] = (uint8_t)A[(size_t)(y + border * S) * W + x + border * S];
+    free(A); free(B);
+    HdImg *im = malloc(sizeof *im); im->w = w * 4; im->h = h * 4; im->rgba = malloc((size_t)im->w * im->h * 4);
+    for (int y = 0; y < im->h; y++) for (int x = 0; x < im->w; x++) {
+        float r = 0, g = 0, b = 0, a = 0;
+        for (int dy = 0; dy < 2; dy++) for (int dx = 0; dx < 2; dx++) {
+            uint32_t v = cls[bc[(2 * y + dy) * OW + 2 * x + dx]]; float al = (float)(v & 255);
+            r += (float)(v >> 24) * al; g += (float)((v >> 16) & 255) * al; b += (float)((v >> 8) & 255) * al; a += al;
+        }
+        uint8_t *o = im->rgba + ((size_t)y * im->w + x) * 4;
+        if (a > 0) { o[0] = (uint8_t)(r / a + 0.5f); o[1] = (uint8_t)(g / a + 0.5f); o[2] = (uint8_t)(b / a + 0.5f); }
+        else o[0] = o[1] = o[2] = 0;
+        o[3] = (uint8_t)(a / 4 + 0.5f);
+    }
+    free(bc); free(ci);
+    e = aslot(kind, key, 0); e->img = im; e->state = 2;
+    return im;
+}
+void hd_auto_clear(void) {
+    for (size_t i = 0; i < acap; i++) if (atab[i].kind && atab[i].img) { free(atab[i].img->rgba); free(atab[i].img); }
+    free(atab); atab = NULL; acap = an = 0;
 }

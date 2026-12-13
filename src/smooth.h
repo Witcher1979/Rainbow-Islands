@@ -51,6 +51,7 @@ int smooth_compose(double phase, int S, uint8_t *out);
 long smooth_selftest(void);
 
 extern int SM_HD;   /* pixel-art upscaling of background and objects when S == 4: 0 none, 1 Scale4x, 2 Eagle */
-extern int SM_PACK_FRAME;   /* frame number written into the HD dump index */
+extern int SM_PACK_FRAME;
+extern long SM_AUTO_BUDGET;      /* automatic HD art made per picture (work units; huge = all at once) */   /* frame number written into the HD dump index */
 int smooth_render_hires(double now_frames, int S, const uint8_t *rgb1x, uint8_t *out_rgb);   /* now < 0: exact */
 #endif

@@ -231,7 +231,10 @@ static SDL_Rect game_rect(SDL_Renderer *ren, int aspect) {
 
 /* ------------------------------------------------------------------ HD art pack */
 static int hd_count = -1;                     /* pictures in the hd folder (-1 = not looked yet) */
-static void hd_reload(void) { char p[1100]; ri_path(p, sizeof p, "hd"); hd_count = hd_open(p); }
+static void hd_reload(void) {
+    char p[1100]; ri_path(p, sizeof p, "hd"); hd_count = hd_open(p);
+    ri_path(p, sizeof p, "hd_palettes.txt"); hd_palette_file(p);   /* colours learned on earlier runs: fades look right at once */
+}
 
 /* ------------------------------------------------------------------ menu */
 #define MW 480
@@ -257,8 +260,8 @@ static void menu_value(const Settings *s, int item, char *out, size_t n) {
     case M_MOTION: snprintf(out, n, "%s", s->motion == 2 ? "INTERPOLATE" : s->motion == 1 ? "FRAME BLEND" : "OFF"); break;
     case M_HDART:
         if (!s->hdart) snprintf(out, n, "OFF");
-        else if (hd_count > 0) snprintf(out, n, "ON (%d PICTURES)", hd_count);
-        else snprintf(out, n, "ON (HD FOLDER EMPTY)");
+        else if (hd_count > 0) snprintf(out, n, "ON (+%d OWN PICTURES)", hd_count);
+        else snprintf(out, n, "ON");
         break;
     case M_SHADER: { static const char *G[4] = {"OFF", "SHARP BILINEAR", "CRT", "CRT CURVED"};
                      snprintf(out, n, "%s", G[s->shader >= 0 && s->shader < 4 ? s->shader : 0]); break; }
@@ -276,7 +279,7 @@ static const char *LABELS[M_COUNT] = {"DISPLAY", "RESOLUTION", "PICTURE", "FILTE
 static const char *HELP[M_COUNT] = {
     "WINDOWED OR FULLSCREEN", "SCREEN OR WINDOW SIZE", "HOW THE 4:3 PICTURE FILLS THE SCREEN",
     "SCALE4X / EAGLE ROUND EDGES AT 4X; CRT ADDS SCANLINES; SHARP = SQUARE PIXELS",
-    "REPLACEMENT ARTWORK FROM THE HD FOLDER; ORIGINAL PIXELS WHERE THERE IS NONE",
+    "SMOOTH HD VERSION OF EVERY GRAPHIC; ART IN THE HD FOLDER IS USED FIRST",
     "DRAWN ON THE GRAPHICS CARD: CLEAN SCALING OR A CRT MONITOR LOOK (OPENGL)", "GAME RUNS AT 50 HZ. MATCH MONITOR IS SMOOTHEST; 50 IN FULLSCREEN USES A 50 HZ MODE",
     "INTERPOLATE DRAWS IN-BETWEEN POSITIONS (4X DETAIL); BLEND CROSS-FADES",
     "SHOWS THE GAME ONE FRAME AHEAD SO CONTROLS RESPOND SOONER", "FILLS THE SIDES OF A WIDE SCREEN (THE LEVEL ITSELF IS 320 PIXELS WIDE)",
@@ -764,7 +767,7 @@ int main(int argc, char **argv) {
         SDL_SetHint("SDL_RENDER_SCALE_QUALITY", S.smooth ? "1" : "0");
         int interp = S.motion == 2 || S.smooth >= 2 || S.hdart || hd_dumping();   /* the 4x renderer: interpolation, upscaling, scanlines, HD art */
         if (S.hdart && hd_count < 0) hd_reload();
-        HD_PACK = S.hdart;
+        HD_PACK = S.hdart && hd_count > 0; HD_AUTO = S.hdart;
         int moving = S.motion == 2;
         SM_HD = S.smooth == 2 ? 1 : S.smooth == 3 ? 2 : 0;
         int scanlines = S.smooth == 4;
@@ -819,7 +822,7 @@ int main(int argc, char **argv) {
                         SDL_GetCurrentAudioDriver() ? SDL_GetCurrentAudioDriver() : "none", rn, ww, wh, mon_hz, hz, vsync, S.fullscreen, adev ? "on" : "off");
                 secrets_save(secrets_path);
                 if (S.shader) fprintf(diag_log, "GPU shader: %s\n", gpu_ok ? "on" : gpu_err);
-                if (S.hdart) fprintf(diag_log, "HD art: %d pictures in the hd folder\n", hd_count);
+                if (S.hdart) fprintf(diag_log, "HD art: on (automatic), %d own pictures in the hd folder\n", hd_count);
                 if (hd_dumping()) fprintf(diag_log, "HD dump: saving originals\n");
                 fflush(diag_log);
             }

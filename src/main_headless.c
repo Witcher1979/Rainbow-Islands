@@ -138,6 +138,9 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--hd-pack")) { int k = hd_open(argv[++i]); HD_PACK = 1; hd_mode = 1; printf("HD pack: %d pictures\n", k); }
         else if (!strcmp(argv[i], "--hd-dump")) { hd_dump_open(argv[++i]); hd_mode = 1; }
         else if (!strcmp(argv[i], "--hd-render")) { hd_dir = argv[++i]; hd_mode = 1; }
+        else if (!strcmp(argv[i], "--hd-auto")) { HD_AUTO = 1; hd_mode = 1; }
+        else if (!strcmp(argv[i], "--hd-palettes")) hd_palette_file(argv[++i]);
+        else if (!strcmp(argv[i], "--hd-auto-budget")) SM_AUTO_BUDGET = atol(argv[++i]);
         else if (!strcmp(argv[i], "--hd-phase")) hd_phase = atof(argv[++i]);   /* in-between picture (0..1) */
         else if (!strcmp(argv[i], "--upscale")) SM_HD = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--displog")) AM.displog = fopen(argv[++i], "w");
@@ -179,7 +182,8 @@ int main(int argc, char **argv) {
         while (AM.frame < final) { AM.max_frames = AM.frame + 1; cpu_run(); if (AM.frame < final) amiga_run_ahead(); }
     } else cpu_run();
     if (wav) { wav_header(wav, wav_frames); fclose(wav); }
-    if (hd_mode) { hd_dump_close(); if (HD_PACK) printf("HD pack lookups: %ld found, %ld not found\n", HD_HITS, HD_MISSES); }
+    if (hd_mode) { hd_dump_close(); if (HD_AUTO) printf("automatic HD pictures made: %ld (tiles %ld, sprites %ld, CPU objects %ld, screen cells %ld)\n", HD_AUTO_MADE, HD_AUTO_KIND[0], HD_AUTO_KIND[1], HD_AUTO_KIND[2], HD_AUTO_KIND[3]);
+        if (HD_PACK) printf("HD pack lookups: %ld found, %ld not found\n", HD_HITS, HD_MISSES); }
     if (AM.blitlog) fclose(AM.blitlog);
     if (getenv("RI_HIRES_TEST")) printf("hi-res renderer: %ld frames checked (%ld playfield lines), %ld differ from the real frame\n", hr_checked, hr_lines, hr_bad);
     if (AM.smooth_selftest)

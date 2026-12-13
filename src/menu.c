@@ -12,6 +12,7 @@ void settings_default(Settings *s) {
     s->fullscreen = 0; s->res_w = 0; s->res_h = 0; s->aspect = 0; s->smooth = 0;
     s->jump_button = 0; s->sound = 1; s->lives = 0; s->widescreen = 0; s->runahead = 1;
     s->fps = FPS_COUNT - 1; s->motion = 2;          /* match monitor + interpolation */
+    s->hdart = 1;                                   /* HD art on */
 }
 
 void settings_load(Settings *s, const char *path) {

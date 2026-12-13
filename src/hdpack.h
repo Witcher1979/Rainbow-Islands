@@ -40,8 +40,19 @@ int  hd_dump_known(char kind, uint64_t key);       /* 1 = already dumped (marks 
 void hd_dump_context(char kind, uint64_t key, int w, int h, const uint8_t *rgba);   /* context/ picture (no index) */
 void hd_dump_palette(const uint8_t pal[16][3]);    /* adds a full-brightness playfield palette to palettes.txt */
 int  hd_pack_palettes(uint8_t (**pals)[16][3]);   /* palettes.txt of the pack (and of the dump folder) */
+void hd_palette_file(const char *path);            /* palettes learned while playing: read now, added to later */
+void hd_learned_palette(const uint8_t pal[16][3]);
 void hd_dump_close(void);
 extern int HD_DUMP_ISLAND;           /* written into index.csv */
+
+/* Automatic art (HD_AUTO): where the pack has no picture, the game makes one itself from the original -
+   a smooth-outline 4x upscale (rounded, anti-aliased edges, original colours) - and keeps it in memory.
+   rgba: the original with `border` pixels of its surroundings (cw x ch). */
+extern int HD_AUTO;
+extern long HD_AUTO_BUDGET, HD_AUTO_MADE, HD_AUTO_KIND[4];   /* KIND: t s o c */   /* budget: work allowed this frame; made: pictures made so far */
+const HdImg *hd_auto_find(char kind, uint64_t key, int *known);   /* known = 1: made before (NULL = not needed) */
+const HdImg *hd_auto_make(char kind, uint64_t key, const uint8_t *rgba, int cw, int ch, int border);
+void hd_auto_clear(void);
 
 /* PNG (8-bit; grey, RGB, palette incl. 1/2/4-bit, grey+alpha, RGBA) */
 uint8_t *png_read_rgba(const char *path, int *w, int *h);

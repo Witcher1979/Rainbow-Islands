@@ -148,14 +148,19 @@ recognised by a hash of its original pixels and the colours it is shown in:
 | `o_` | object drawn by the CPU | its exact pixels |
 | `c_` | 8×8 cell outside the playfield | score bar, title, island map, other screens |
 
-If the `hd` folder (next to `data`) holds `<kind>_<hash>.png`, the 4x renderer draws that picture in place of
+**Nothing to set up:** HD ART is on by default. The game makes a high-resolution version of every graphic itself
+as it first appears (an 8x pixel-art upscale with rounded diagonals, smoothed down to 4x so edges are
+anti-aliased), keeps it in memory and draws it from then on. It learns the game's colour palettes as you play
+(`hd_palettes.txt`) so fades look right straight away on later runs.
+
+Your own art goes on top of that: if the `hd` folder (next to `data`) holds `<kind>_<hash>.png`, the 4x renderer draws that picture in place of
 the original – at any resolution (32×32 for a tile is 4x; larger is scaled down), with alpha. Anything without a
 picture is drawn from the original pixels (sharp, Scale4x or Eagle, as the FILTER setting says), so a pack can
-grow one tile or sprite at a time. Turn it on with **HD ART** in the settings (it uses the 4x renderer, so it
-works with smooth motion). While the game fades in and out, pictures keep their identity and are darkened
+grow one tile or sprite at a time. **HD ART** in the settings switches all of it on or off (it uses the 4x
+renderer, so it works with smooth motion). While the game fades in and out, pictures keep their identity and are darkened
 the same way (the full palettes are in `palettes.txt`).
 
-Making a pack:
+Making your own art (optional):
 1. Dump the originals while playing: `RainbowIslands.exe --hd-dump hd_dump` (each new graphic once, as a
    1x PNG, plus `index.csv` and `palettes.txt`; background tiles also get `context/` pictures with their
    surroundings). Play through the parts you want to cover.

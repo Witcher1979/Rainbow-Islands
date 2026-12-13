@@ -354,6 +354,7 @@ typedef struct { int t0; const HdImg *im[40]; } HdTileRow;
 static HdTileRow hd_trow[96]; static int hd_ntrow;
 static int32_t *hd_ymap; static size_t hd_ymapcap;  /* per 4x row: tile row << 8 | line in tile at 4x (0..31); -1 none */
 int SM_PACK_FRAME;
+long SM_AUTO_BUDGET = 1500000;   /* automatic-art work per picture (about 1-2 ms) */
 
 /* Palettes and fades. The game fades by scaling every colour towards black (16 steps). A faded picture shows the
    same graphics, so their identity uses the full-brightness palette and the art is darkened by the same amount.
@@ -367,6 +368,7 @@ static void hd_pal_add(const uint8_t p[16][3], int save) {
     if (hd_npals >= 128) return;
     memcpy(hd_pals[hd_npals++], p, 48);
     if (save && hd_dumping()) hd_dump_palette(p);
+    if (save) hd_learned_palette(p);         /* remembered for next time, so fades are recognised at once */
 }
 static int fade_of(const uint8_t ref[16][3], const uint8_t cur[16][3]) {   /* k (0..15) if cur = ref at k/15, else -1 */
     int best = -1, beste = 1 << 30;
@@ -430,6 +432,17 @@ static int hd_tile_row(const SmUpdate *n, const SmUpdate *p, int dy, int q, int 
         for (int k = 0; k < 8; k++) for (int pl = 0; pl < 4; pl++) d[k * 4 + pl] = rows[k][pl * 40 + c];
         uint64_t key = hd_mix(hd_hash(d, 32, 't'), hd_pal);
         tr->im[c] = HD_PACK ? hd_find('t', key) : NULL;
+        if (!tr->im[c] && HD_AUTO) {               /* no art in the pack: the automatic 4x picture */
+            int known; tr->im[c] = hd_auto_find('t', key, &known);
+            if (!known && HD_AUTO_BUDGET > 0) {
+                uint8_t cimg[16 * 16], crgba[16 * 16 * 4];
+                for (int y = 0; y < 16; y++) {
+                    uint8_t ln[320]; decode_bytes(bg_row(n, p, dy, t0 - 4 + y), ln);
+                    for (int x = 0; x < 16; x++) { int xx = c * 8 - 4 + x; xx = xx < 0 ? 0 : xx > 319 ? 319 : xx; cimg[y * 16 + x] = (uint8_t)(0x10 | ln[xx]); }
+                }
+                hd_to_rgba(cimg, 16, 16, crgba); tr->im[c] = hd_auto_make('t', key, crgba, 16, 16, 4);
+            }
+        }
         if (hd_dumping() && hd_dump_ok && !hd_dump_known('t', key)) {
             uint8_t img[64], rgba[256];
             for (int y = 0; y < 8; y++) for (int x = 0; x < 8; x++) {
@@ -545,6 +558,16 @@ static int compose_update(const SmUpdate *n, const SmUpdate *p, double phase, in
                 hd_dump(kind, key, s->gw, s->gh, rgba, SM_PACK_FRAME);
             }
             const HdImg *im = HD_PACK ? hd_find(kind, key) : NULL;
+            if (!im && HD_AUTO) {
+                int known; im = hd_auto_find(kind, key, &known);
+                if (!known && HD_AUTO_BUDGET > 0) {         /* the object with 2 transparent pixels around it */
+                    static uint8_t img[512 * 256], cimg[516 * 260], crgba[516 * 260 * 4];
+                    int cw = s->gw + 4, ch = s->gh + 4;
+                    sprite_source(s, img); memset(cimg, 0, (size_t)cw * ch);
+                    for (int y = 0; y < s->gh; y++) memcpy(cimg + (size_t)(y + 2) * cw + 2, img + (size_t)y * s->gw, (size_t)s->gw);
+                    hd_to_rgba(cimg, cw, ch, crgba); im = hd_auto_make(kind, key, crgba, cw, ch, 2);
+                }
+            }
             if (im && hd_nlay < 254) {
                 HdLayer *L = &hd_lay[hd_nlay++];
                 L->im = im; L->ox = s->gx * S + DX; L->oy = s->gy * S + DY; L->w4 = s->gw * S; L->h4 = s->gh * S;
@@ -661,6 +684,18 @@ static void hd_cells(const uint8_t *rgb1x, const uint8_t *lines, uint8_t *out) {
                 hd_dump('c', key, 8, 8, rgba, SM_PACK_FRAME);
             }
             const HdImg *im = HD_PACK ? hd_find('c', key) : NULL;
+            if (!im && HD_AUTO) {
+                int known; im = hd_auto_find('c', key, &known);
+                if (!known && HD_AUTO_BUDGET > 0 && hd_seen_often(key)) {   /* not for one-off cells of moving pictures */         /* the cell with 4 pixels of its surroundings */
+                    uint8_t crgba[16 * 16 * 4];
+                    for (int y = 0; y < 16; y++) for (int x = 0; x < 16; x++) {
+                        int yy = cy * 8 - 4 + y, xx = cx * 8 - 4 + x;
+                        yy = yy < 0 ? 0 : yy > 255 ? 255 : yy; xx = xx < 0 ? 0 : xx > 319 ? 319 : xx;
+                        memcpy(crgba + (y * 16 + x) * 4, rgb1x + ((size_t)yy * 320 + xx) * 3, 3); crgba[(y * 16 + x) * 4 + 3] = 255;
+                    }
+                    im = hd_auto_make('c', key, crgba, 16, 16, 4);
+                }
+            }
             if (!im) continue;
             for (int y = 0; y < 32; y++) {
                 uint8_t *o = out + ((size_t)(cy * 32 + y) * 1280 + cx * 32) * 3;
@@ -737,7 +772,8 @@ int smooth_render_hires(double now, int S, const uint8_t *rgb1x, uint8_t *out) {
     SmUpdate *cur = shown >= 0 ? &upd[shown] : NULL, *prev = shown >= 0 ? &upd[shown + 1] : NULL;
     int ok = cur && !mixed && cur->valid && cur->nrows;
     static uint8_t *full; int hd = SM_HD && S == 4;
-    int pack = S == 4 && (HD_PACK || hd_dumping());          /* HD art replacement / dumping originals */
+    int pack = S == 4 && (HD_PACK || HD_AUTO || hd_dumping());   /* HD art replacement / dumping originals */
+    HD_AUTO_BUDGET = SM_AUTO_BUDGET;                         /* automatic art: a little more each picture */
     uint8_t cell_lines[256];
     static uint32_t pf_lo[4], pf_hi[4]; static int npf;   /* playfield buffers seen in full updates */
     for (int k = 0; k < 2; k++) {
